@@ -21,6 +21,7 @@ onde minha conta está conectada.
 ## Critérios de aceite
 
 - [ ] **CA1 — Dado** que entrei em dois dispositivos, **quando** abrir a gestão de sessões, **então** verei as duas sessões da minha conta, a situação de cada uma (ativa, revogada ou vencida), o prazo de validade e a indicação de qual estou usando. A lista não expõe o JWT nem o valor do cookie.
+- [ ] **CA1a — Dado** que a área privada confirmou o perfil da conta A e outra aba trocou a sessão para a conta B antes da consulta das sessões, **quando** a lista de B chegar, **então** ela nunca será exibida sob o perfil de A. A página oculta os dados da gestão enquanto confirma a conta atual e só volta a exibir a lista quando ela e o perfil correspondem à mesma conta autenticada.
 - [ ] **CA2 — Dado** outra sessão ativa da minha conta, **quando** revogá-la a partir da gestão de sessões, **então** ela aparecerá como revogada e terá o acesso às funções privadas recusado. A sessão atual continuará válida. Para encerrá-la, uso o logout da US03.
 - [ ] **CA3 — Dado** uma sessão própria revogada ou uma sessão própria vencida, **quando** removê-la, **então** o registro da sessão será excluído e desaparecerá da lista. Minha conta e as outras sessões serão preservadas.
 - [ ] **CA4 — Dado** uma sessão própria ainda ativa, inclusive a atual, **quando** tentar removê-la, **então** a remoção será recusada, o registro permanecerá na lista e a sessão continuará válida.
