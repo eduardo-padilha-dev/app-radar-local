@@ -4,6 +4,7 @@ import { RouterLink, useRouter } from "vue-router";
 import { HttpError } from "../../shared/http/client";
 import {
   listSessions,
+  revokeSession,
   type ManagedSession,
   type ManagedSessionList,
   type SessionProfile,
@@ -12,7 +13,7 @@ import { usePrivateSession } from "./usePrivateSession";
 
 const { profile } = defineProps<{ profile: SessionProfile }>();
 const { state, revalidateSession, logoutStatus, endSession } = usePrivateSession(profile);
-const sessionList = useManagedSessions();
+const { sessionList, isRevoking, revocationFailed, revoke } = useManagedSessions();
 
 const statusLabels: Record<ManagedSession["status"], string> = {
   active: "Ativa",
@@ -32,12 +33,16 @@ function useManagedSessions() {
     | { status: "ready"; list: ManagedSessionList }
   >({ status: "loading" });
 
+  const listRevision = ref(0);
+  const isRevoking = ref(false);
+  const revocationFailed = ref(false);
   let confirmingAccount = false;
 
   watch(
-    [state, logoutStatus],
+    [state, logoutStatus, listRevision],
     async ([current, logout], _previous, onCleanup) => {
       listState.value = { status: "loading" };
+      revocationFailed.value = false;
       if (current.status !== "verified" || logout !== "idle") {
         if (current.status !== "checking") confirmingAccount = false;
         return;
@@ -79,7 +84,38 @@ function useManagedSessions() {
     { immediate: true, flush: "sync" },
   );
 
-  return listState;
+  async function revoke(session: ManagedSession) {
+    const currentList = listState.value;
+    if (
+      isRevoking.value ||
+      currentList.status !== "ready" ||
+      !currentList.list.sessions.includes(session) ||
+      session.isCurrent ||
+      session.status !== "active"
+    ) {
+      return;
+    }
+
+    isRevoking.value = true;
+    revocationFailed.value = false;
+    try {
+      await revokeSession(session.id);
+      if (
+        state.value.status === "verified" &&
+        state.value.profile.id === currentList.list.accountId &&
+        logoutStatus.value === "idle" &&
+        router.currentRoute.value.name === "private-area"
+      ) {
+        listRevision.value++;
+      }
+    } catch {
+      if (listState.value === currentList) revocationFailed.value = true;
+    } finally {
+      isRevoking.value = false;
+    }
+  }
+
+  return { sessionList: listState, isRevoking, revocationFailed, revoke };
 }
 </script>
 
@@ -97,6 +133,7 @@ function useManagedSessions() {
             <button type="button" @click="revalidateSession">Consultar novamente</button>
           </template>
           <template v-else-if="sessionList.list.accountId === state.profile.id">
+            <p v-if="revocationFailed" role="alert">Não foi possível revogar a sessão.</p>
             <ul v-if="sessionList.list.sessions.length">
               <li v-for="session in sessionList.list.sessions" :key="session.id">
                 {{ statusLabels[session.status] }}
@@ -107,6 +144,14 @@ function useManagedSessions() {
                     {{ expiryFormat.format(new Date(session.expiresAt)) }}
                   </time>
                 </span>
+                <button
+                  v-if="session.status === 'active' && !session.isCurrent"
+                  type="button"
+                  :disabled="isRevoking"
+                  @click="revoke(session)"
+                >
+                  Revogar
+                </button>
               </li>
             </ul>
             <p v-else>Nenhuma sessão encontrada.</p>

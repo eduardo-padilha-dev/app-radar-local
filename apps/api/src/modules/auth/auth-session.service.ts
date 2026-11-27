@@ -1,4 +1,5 @@
 import {
+  ConflictException,
   Inject,
   Injectable,
   NotFoundException,
@@ -140,6 +141,33 @@ export class AuthSessionService {
     if (!session) throw new NotFoundException();
 
     return session;
+  }
+
+  async revokeOwnedSession(
+    id: string,
+    userId: string,
+    currentSessionId: string,
+  ): Promise<void> {
+    const revokedAt = new Date();
+    const { count } = await this.prisma.authSession.updateMany({
+      where: {
+        id: { equals: id, not: currentSessionId },
+        userId,
+        revokedAt: null,
+        expiresAt: { gt: revokedAt },
+      },
+      data: { revokedAt },
+    });
+    if (count > 0) return;
+
+    const session = await this.prisma.authSession.findFirst({
+      where: { id, userId },
+      select: { id: true, revokedAt: true },
+    });
+    if (!session) throw new NotFoundException();
+    if (session.id === currentSessionId || !session.revokedAt) {
+      throw new ConflictException();
+    }
   }
 
   async logout(token: string | undefined): Promise<void> {

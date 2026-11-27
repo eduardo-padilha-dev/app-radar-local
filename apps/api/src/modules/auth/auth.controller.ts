@@ -9,6 +9,7 @@ import {
   Inject,
   Param,
   ParseUUIDPipe,
+  Patch,
   Post,
   Req,
   Res,
@@ -197,6 +198,29 @@ export class AuthController {
     @Req() req: AuthenticatedRequest,
   ) {
     return this.sessions.getOwnedSession(id, req.authenticatedUser.id);
+  }
+
+  @Patch('sessions/:id/revoke')
+  @ApiOperation({ summary: 'Revoga outra sessão da própria conta' })
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @ApiCookieAuth()
+  @ApiParam({ name: 'id', schema: { type: 'string', format: 'uuid' } })
+  @ApiNoContentResponse({ description: 'Sessão revogada.' })
+  @ApiBadRequestResponse({ description: 'UUID de sessão inválido.' })
+  @ApiUnauthorizedResponse({ description: 'Sessão ausente ou inválida.' })
+  @ApiForbiddenResponse({ description: 'Origem não autorizada.' })
+  @ApiNotFoundResponse({ description: 'Sessão não encontrada.' })
+  @ApiConflictResponse({ description: 'Sessão atual ou vencida.' })
+  revokeSession(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Req() req: AuthenticatedRequest,
+  ): Promise<void> {
+    this.requireSessionOrigin(req);
+    return this.sessions.revokeOwnedSession(
+      id,
+      req.authenticatedUser.id,
+      req.authenticatedSessionId,
+    );
   }
 
   @Post('register')

@@ -75,6 +75,55 @@ it("renders the authenticated account’s sessions, dates, and current device", 
   }
 });
 
+it("offers revocation only for another active session and reloads the list on success", async () => {
+  const otherSession = { ...managedSessions[0]!, id: "device-4", isCurrent: false };
+  const revocation = deferResponse();
+  let sessions = [...managedSessions, otherSession];
+  const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+    const path = String(input);
+    if (path.endsWith("/auth/sessions/device-4/revoke")) return revocation.promise;
+    if (path.endsWith("/auth/sessions")) return sessionList(profile.id, sessions);
+    return validSession();
+  });
+  vi.stubGlobal("fetch", fetchMock);
+
+  await router.push("/entrar");
+  await router.push("/area-privada");
+  const page = mount(App, { global: { plugins: [router] } });
+  try {
+    await flushPromises();
+
+    const rows = page.findAll("li");
+    expect(rows.map((row) => row.find("button").exists())).toEqual([false, false, false, true]);
+    const revoke = rows[3]!.get("button");
+    expect(revoke.text()).toBe("Revogar");
+    await revoke.trigger("click");
+    expect(revoke.attributes("disabled")).toBeDefined();
+    await revoke.trigger("click");
+
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      expect.stringMatching(/\/auth\/sessions\/device-4\/revoke$/),
+      expect.objectContaining({ method: "PATCH", credentials: "include" }),
+    );
+    sessions = [...managedSessions, { ...otherSession, status: "revoked" }];
+    revocation.resolve(new Response(null, { status: 204 }));
+    await flushPromises();
+
+    const updatedRows = page.findAll("li");
+    expect(updatedRows[3]?.text()).toContain("Revogada");
+    expect(updatedRows[3]?.find("button").exists()).toBe(false);
+    expect(updatedRows[0]?.text()).toContain("Sessão atual");
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      expect.stringMatching(/\/auth\/sessions$/),
+      expect.objectContaining({ method: "GET", credentials: "include" }),
+    );
+    expect(fetchMock.mock.calls.filter(([input]) => String(input).endsWith("/revoke"))).toHaveLength(1);
+  } finally {
+    page.unmount();
+    revocation.resolve(new Response(null, { status: 204 }));
+  }
+});
+
 it("requires a new login when listing sessions returns 401", async () => {
   vi.stubGlobal("fetch", vi.fn<typeof fetch>().mockImplementation(async (input) =>
     String(input).endsWith("/auth/sessions")

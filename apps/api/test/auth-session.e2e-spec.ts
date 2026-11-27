@@ -289,6 +289,118 @@ describe('account sessions (e2e)', () => {
       });
   });
 
+  function revokeSession(id: string, cookie?: string, requestOrigin = origin) {
+    const resource = request(app.getHttpServer())
+      .patch('/auth/sessions/' + id + '/revoke')
+      .set('Origin', requestOrigin);
+    if (cookie) resource.set('Cookie', cookie);
+    return resource;
+  }
+
+  function idFromCookie(cookie: string) {
+    const token = cookie.slice('radar_session='.length);
+    return app.get(JwtService).decode<{ sid: string }>(token).sid;
+  }
+
+  it('revokes another session of the same account and preserves the current session', async () => {
+    const currentCookie = sessionCookie(
+      await login(developerEmail).expect(200),
+    );
+    const otherCookie = sessionCookie(await login(developerEmail).expect(200));
+    const otherId = idFromCookie(otherCookie);
+
+    await privateResource('developer', otherCookie).expect(200);
+    const revoked = await revokeSession(otherId, currentCookie)
+      .expect(204)
+      .expect('Cache-Control', 'no-store')
+      .expect('');
+    expect(revoked.headers['set-cookie']).toBeUndefined();
+
+    const listed = await request(app.getHttpServer())
+      .get('/auth/sessions')
+      .set('Cookie', currentCookie)
+      .expect(200);
+    expect(listed.body).toHaveProperty(
+      'data.sessions',
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: otherId,
+          status: 'revoked',
+          isCurrent: false,
+        }),
+        expect.objectContaining({
+          id: idFromCookie(currentCookie),
+          status: 'active',
+          isCurrent: true,
+        }),
+      ]),
+    );
+    await privateResource('developer', otherCookie).expect(401);
+    await privateResource('developer', currentCookie).expect(200);
+  });
+
+  it('refuses to revoke the current session or an expired session', async () => {
+    const cookie = sessionCookie(await login(developerEmail).expect(200));
+    const currentId = idFromCookie(cookie);
+    const { userId } = await prisma.authSession.findUniqueOrThrow({
+      where: { id: currentId },
+    });
+    const expired = await prisma.authSession.create({
+      data: {
+        id: randomUUID(),
+        userId,
+        expiresAt: new Date(Date.now() - 60_000),
+      },
+    });
+
+    await revokeSession(currentId, cookie).expect(409);
+    await revokeSession(expired.id, cookie).expect(409);
+    const expiredAfter = await prisma.authSession.findUniqueOrThrow({
+      where: { id: expired.id },
+    });
+    expect(expiredAfter.revokedAt).toBeNull();
+    await privateResource('developer', cookie).expect(200);
+  });
+
+  it('returns identical revocation responses for another account and a missing session for both roles', async () => {
+    const ownerCookie = sessionCookie(
+      await login(otherDeveloperEmail).expect(200),
+    );
+    const ownerId = idFromCookie(ownerCookie);
+    const missingId = randomUUID();
+
+    for (const email of [developerEmail, adminEmail]) {
+      const cookie = sessionCookie(await login(email).expect(200));
+      const missing = await revokeSession(missingId, cookie).expect(404);
+      const foreign = await revokeSession(ownerId, cookie).expect(404);
+      expect(foreign.body).toEqual(missing.body);
+    }
+
+    await privateResource('developer', ownerCookie).expect(200);
+  });
+
+  it('requires a valid session cookie to revoke another session', async () => {
+    const otherCookie = sessionCookie(await login(developerEmail).expect(200));
+    const otherId = idFromCookie(otherCookie);
+
+    await revokeSession(otherId).expect(401);
+    await revokeSession(otherId, 'radar_session=invalid').expect(401);
+    await privateResource('developer', otherCookie).expect(200);
+  });
+
+  it('rejects invalid session identifiers and disallowed origins for revocation', async () => {
+    const cookie = sessionCookie(await login(developerEmail).expect(200));
+    const otherCookie = sessionCookie(await login(developerEmail).expect(200));
+
+    await revokeSession('invalid-uuid', cookie).expect(400);
+    await revokeSession(
+      idFromCookie(otherCookie),
+      cookie,
+      'https://other.example',
+    ).expect(403);
+    await privateResource('developer', otherCookie).expect(200);
+  });
+
   it('requires authentication to list account sessions', async () => {
     await request(app.getHttpServer()).get('/auth/sessions').expect(401);
   });
