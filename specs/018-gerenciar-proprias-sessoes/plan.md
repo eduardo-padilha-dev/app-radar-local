@@ -28,8 +28,8 @@
   - Arquivos previstos: apps/api/test/auth-session.e2e-spec.ts, apps/api/src/modules/auth/{auth.controller.ts,auth-session.service.ts}, apps/web/src/features/auth/{PrivateAreaPage.vue,PrivateAreaPage.spec.ts,session.service.ts}, apps/web/src/shared/http/client.ts.
 
 - [ ] **Tarefa 4 — Mostrar a recusa de remoção**
-  - Cobre: CA4 na interface.
-  - Teste primeiro: simular uma lista desatualizada que oferece remoção e uma resposta 409. A tela deve comunicar a recusa e atualizar a lista, sem remover a sessão localmente por engano. O RED inicial é a ausência de tratamento para esse conflito.
+  - Cobre: CA4 na interface e CA4a.
+  - Teste primeiro: simular uma lista desatualizada que oferece remoção e uma resposta 409. A tela deve comunicar a recusa, atualizar a lista e manter a sessão ativa. Para CA4a, disparar o retorno do foco com DELETE pendente e fazer a consulta do perfil retornar 503. Controlar as respostas em dois cenários, com o 409 chegando antes e depois do 503. Conferir que a gestão fica oculta durante a falha, que Tentar novamente confirma a mesma conta e que o aviso reaparece com a sessão ativa na lista atualizada. Cobrir também a nova tentativa que confirma outra conta e descarta o aviso anterior. O RED deve evidenciar a falta de tratamento do conflito na base e a perda da recusa no comportamento do ciclo anterior.
   - Arquivos previstos: apps/web/src/features/auth/{PrivateAreaPage.vue,PrivateAreaPage.spec.ts}.
 
 - [ ] **Tarefa 5 — Recuperar o resultado após perda da resposta**
