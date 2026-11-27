@@ -176,6 +176,131 @@ it("removes an ended session and reloads the list on success", async () => {
   }
 });
 
+it.each([
+  { action: "Revogar", method: "PATCH", targetStatus: "active", result: ["Ativa", "Revogada"] },
+  { action: "Remover", method: "DELETE", targetStatus: "revoked", result: ["Ativa"] },
+])("recovers the list when the response to $action is lost", async ({ action, method, targetStatus, result }) => {
+  const target = { id: "device-2", expiresAt, status: targetStatus, isCurrent: false };
+  let sessions = [managedSessions[0]!, target];
+  const refresh = deferResponse();
+  let listRequests = 0;
+  const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (input, init) => {
+    const path = String(input);
+    if (init?.method === method) {
+      sessions = method === "PATCH"
+        ? [sessions[0]!, { ...target, status: "revoked" }]
+        : [sessions[0]!];
+      throw new TypeError("Lost response");
+    }
+    if (path.endsWith("/auth/sessions")) {
+      return ++listRequests === 1 ? sessionList(profile.id, sessions) : refresh.promise;
+    }
+    return validSession();
+  });
+  vi.stubGlobal("fetch", fetchMock);
+
+  await router.push("/entrar");
+  await router.push("/area-privada");
+  const page = mount(App, { global: { plugins: [router] } });
+  try {
+    await flushPromises();
+    const change = page.findAll("li")[1]!.get("button");
+    expect(change.text()).toBe(action);
+    await change.trigger("click");
+    await flushPromises();
+
+    expect(page.get('[role="alert"]').text()).toContain("Não foi possível confirmar");
+    const consult = page.findAll("button").find((button) => button.text() === "Consultar novamente");
+    expect(consult).toBeDefined();
+    expect(change.attributes("disabled")).toBeDefined();
+    expect(fetchMock.mock.calls.map(([, init]) => init?.method)).toEqual(["GET", "GET", method]);
+
+    await consult!.trigger("click");
+    await flushPromises();
+    expect(page.get('[role="status"]').text()).toBe("Consultando suas sessões…");
+    expect(page.findAll("li")).toHaveLength(0);
+    expect(fetchMock.mock.calls.slice(-2).map(([input]) => String(input))).toEqual([
+      expect.stringMatching(/\/auth\/session$/),
+      expect.stringMatching(/\/auth\/sessions$/),
+    ]);
+
+    refresh.resolve(sessionList(profile.id, sessions));
+    await flushPromises();
+
+    const rows = page.findAll("li");
+    expect(rows).toHaveLength(result.length);
+    result.forEach((status, index) => expect(rows[index]!.text()).toContain(status));
+    expect(page.find('[role="alert"]').exists()).toBe(false);
+    expect(fetchMock.mock.calls.filter(([, init]) => init?.method === method)).toHaveLength(1);
+  } finally {
+    page.unmount();
+    refresh.resolve(sessionList(profile.id));
+  }
+});
+
+it.each([true, false])(
+  "handles a lost mutation response after focus confirms the same account (%s)",
+  async (sameAccount) => {
+    const account = sameAccount ? profile : { ...profile, id: "user-2", name: "Marina" };
+    const target = { ...managedSessions[0]!, id: "device-2", isCurrent: false };
+    const startingSessions = [managedSessions[0]!, target];
+    const focusSessions = sameAccount ? startingSessions : [{ ...managedSessions[0]!, id: "device-3" }];
+    const appliedSessions = [managedSessions[0]!, { ...target, status: "revoked" }];
+    let loseResponse!: () => void;
+    const revocation = new Promise<Response>((_resolve, reject) => {
+      loseResponse = () => reject(new TypeError("Lost response"));
+    });
+    const refresh = deferResponse();
+    let listRequests = 0;
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (input, init) => {
+      if (init?.method === "PATCH") return revocation;
+      if (String(input).endsWith("/auth/sessions")) {
+        listRequests++;
+        if (listRequests === 1) return sessionList(profile.id, startingSessions);
+        if (listRequests === 2) return sessionList(account.id, focusSessions);
+        return refresh.promise;
+      }
+      return validSession(account);
+    });
+    fetchMock.mockResolvedValueOnce(validSession());
+    vi.stubGlobal("fetch", fetchMock);
+
+    await router.push("/entrar");
+    await router.push("/area-privada");
+    const page = mount(App, { global: { plugins: [router] } });
+    try {
+      await flushPromises();
+      await page.findAll("li")[1]!.get("button").trigger("click");
+      window.dispatchEvent(new Event("focus"));
+      await flushPromises();
+      expect(page.get("main > p").text()).toBe(`Olá, ${account.name}.`);
+      expect(listRequests).toBe(2);
+      expect(page.findAll("li")).toHaveLength(focusSessions.length);
+
+      loseResponse();
+      await flushPromises();
+      expect(page.find('[role="alert"]').exists()).toBe(false);
+      expect(listRequests).toBe(sameAccount ? 3 : 2);
+      expect(page.findAll("li")).toHaveLength(sameAccount ? 0 : 1);
+      expect(page.findAll('[role="status"]').map((status) => status.text())).toEqual(
+        sameAccount ? ["Consultando suas sessões…"] : [],
+      );
+
+      refresh.resolve(sessionList(account.id, appliedSessions));
+      await flushPromises();
+      expect(page.findAll("li")).toHaveLength(sameAccount ? 2 : 1);
+      expect(page.findAll("li")[sameAccount ? 1 : 0]!.text()).toContain(
+        sameAccount ? "Revogada" : "Sessão atual",
+      );
+      expect(fetchMock.mock.calls.filter(([, init]) => init?.method === "PATCH")).toHaveLength(1);
+    } finally {
+      page.unmount();
+      loseResponse();
+      refresh.resolve(sessionList(account.id));
+    }
+  },
+);
+
 const removalRefusal = "A sessão ainda está ativa e não pode ser removida.";
 const refreshedSessions = managedSessions.map((session) =>
   session.id === "device-2" ? { ...session, status: "active" } : session,

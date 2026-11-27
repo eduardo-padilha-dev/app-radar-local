@@ -32,7 +32,7 @@
   - Teste primeiro: simular uma lista desatualizada que oferece remoção e uma resposta 409. A tela deve comunicar a recusa, atualizar a lista e manter a sessão ativa. Para CA4a, disparar o retorno do foco com DELETE pendente e fazer a consulta do perfil retornar 503. Controlar as respostas em dois cenários, com o 409 chegando antes e depois do 503. Conferir que a gestão fica oculta durante a falha, que Tentar novamente confirma a mesma conta e que o aviso reaparece com a sessão ativa na lista atualizada. Cobrir também a nova tentativa que confirma outra conta e descarta o aviso anterior. O RED deve evidenciar a falta de tratamento do conflito na base e a perda da recusa no comportamento do ciclo anterior.
   - Arquivos previstos: apps/web/src/features/auth/{PrivateAreaPage.vue,PrivateAreaPage.spec.ts}.
 
-- [ ] **Tarefa 5 — Recuperar o resultado após perda da resposta**
+- [x] **Tarefa 5 — Recuperar o resultado após perda da resposta**
   - Cobre: CA6.
   - Teste primeiro: simular que a API aplicou a mutação e a resposta se perdeu. A tela deve permitir recarregar a lista e verificar o resultado antes de tentar novamente. Testar ainda a repetição HTTP de uma revogação (204, preserva a data original) e de uma exclusão (404 genérico, preserva as demais sessões). O RED inicial é a ausência de recuperação na tela, mesmo que os testes HTTP de regressão já passem.
   - Arquivos previstos: apps/api/test/auth-session.e2e-spec.ts, apps/api/src/modules/auth/auth-session.service.ts, apps/web/src/features/auth/{PrivateAreaPage.vue,PrivateAreaPage.spec.ts}.

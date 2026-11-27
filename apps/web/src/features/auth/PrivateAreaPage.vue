@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { onScopeDispose, ref, watch } from "vue";
+import { computed, onScopeDispose, ref, watch } from "vue";
 import { RouterLink, useRouter } from "vue-router";
-import { HttpError } from "../../shared/http/client";
+import { HttpError, HttpTransportError } from "../../shared/http/client";
 import {
   listSessions,
   removeSession,
@@ -14,7 +14,7 @@ import { usePrivateSession } from "./usePrivateSession";
 
 const { profile } = defineProps<{ profile: SessionProfile }>();
 const { state, revalidateSession, logoutStatus, endSession } = usePrivateSession(profile);
-const { sessionList, isUpdatingSessions, failedAction, removalState, updateSession } =
+const { sessionList, sessionActionsDisabled, actionFailure, removalState, updateSession } =
   useManagedSessions();
 
 type SessionAction = "revoke" | "remove";
@@ -40,7 +40,10 @@ function useManagedSessions() {
 
   const listRevision = ref(0);
   const isUpdatingSessions = ref(false);
-  const failedAction = ref<SessionAction>();
+  const actionFailure = ref<{ action: SessionAction; result: "failed" | "unconfirmed" }>();
+  const sessionActionsDisabled = computed(
+    () => isUpdatingSessions.value || actionFailure.value?.result === "unconfirmed",
+  );
   const removalState = ref<{ accountId: string; status: "pending" | "refused" }>();
   let confirmingAccount = false;
 
@@ -52,7 +55,7 @@ function useManagedSessions() {
     [state, logoutStatus, listRevision],
     async ([current, logout], _previous, onCleanup) => {
       listState.value = { status: "loading" };
-      failedAction.value = undefined;
+      actionFailure.value = undefined;
       if (current.status === "signed-out" || logout !== "idle") {
         removalState.value = undefined;
       }
@@ -110,7 +113,7 @@ function useManagedSessions() {
       : session.status !== "active";
     if (
       !allowed ||
-      isUpdatingSessions.value ||
+      sessionActionsDisabled.value ||
       currentList.status !== "ready" ||
       !currentList.list.sessions.includes(session)
     ) {
@@ -118,12 +121,7 @@ function useManagedSessions() {
     }
 
     const { accountId } = currentList.list;
-    isUpdatingSessions.value = true;
-    failedAction.value = undefined;
-    removalState.value = action === "remove" ? { accountId, status: "pending" } : undefined;
-    try {
-      const request = action === "revoke" ? revokeSession : removeSession;
-      await request(session.id);
+    const refreshListForAccount = () => {
       if (
         state.value.status === "verified" &&
         state.value.profile.id === accountId &&
@@ -132,14 +130,28 @@ function useManagedSessions() {
       ) {
         listRevision.value++;
       }
+    };
+    isUpdatingSessions.value = true;
+    actionFailure.value = undefined;
+    removalState.value = action === "remove" ? { accountId, status: "pending" } : undefined;
+    try {
+      const request = action === "revoke" ? revokeSession : removeSession;
+      await request(session.id);
+      refreshListForAccount();
     } catch (error) {
       if (action === "remove" && error instanceof HttpError && error.statusCode === 409) {
         if (!isPrivateArea() || removalState.value?.status !== "pending") return;
         removalState.value = { accountId, status: "refused" };
         // Revalidation reloads the list once the profile is verified again.
         if (state.value.status === "verified") listRevision.value++;
-      } else if (listState.value === currentList) {
-        failedAction.value = action;
+      } else if (listState.value === currentList && isPrivateArea()) {
+        actionFailure.value = {
+          action,
+          result: error instanceof HttpTransportError ? "unconfirmed" : "failed",
+        };
+      } else if (error instanceof HttpTransportError) {
+        // A list requested on focus may predate the mutation.
+        refreshListForAccount();
       }
     } finally {
       if (removalState.value?.status === "pending") removalState.value = undefined;
@@ -147,7 +159,7 @@ function useManagedSessions() {
     }
   }
 
-  return { sessionList: listState, isUpdatingSessions, failedAction, removalState, updateSession };
+  return { sessionList: listState, sessionActionsDisabled, actionFailure, removalState, updateSession };
 }
 </script>
 
@@ -171,8 +183,15 @@ function useManagedSessions() {
             <button type="button" @click="revalidateSession">Consultar novamente</button>
           </template>
           <template v-else-if="sessionList.list.accountId === state.profile.id">
-            <p v-if="failedAction === 'revoke'" role="alert">Não foi possível revogar a sessão.</p>
-            <p v-else-if="failedAction === 'remove'" role="alert">Não foi possível remover a sessão.</p>
+            <template v-if="actionFailure?.result === 'unconfirmed'">
+              <p role="alert">
+                Não foi possível confirmar {{ actionFailure.action === "revoke" ? "a revogação" : "a remoção" }}.
+                Consulte a lista antes de tentar novamente.
+              </p>
+              <button type="button" @click="revalidateSession">Consultar novamente</button>
+            </template>
+            <p v-else-if="actionFailure?.action === 'revoke'" role="alert">Não foi possível revogar a sessão.</p>
+            <p v-else-if="actionFailure?.action === 'remove'" role="alert">Não foi possível remover a sessão.</p>
             <ul v-if="sessionList.list.sessions.length">
               <li v-for="session in sessionList.list.sessions" :key="session.id">
                 {{ statusLabels[session.status] }}
@@ -186,7 +205,7 @@ function useManagedSessions() {
                 <button
                   v-if="session.status === 'active' && !session.isCurrent"
                   type="button"
-                  :disabled="isUpdatingSessions"
+                  :disabled="sessionActionsDisabled"
                   @click="updateSession(session, 'revoke')"
                 >
                   Revogar
@@ -194,7 +213,7 @@ function useManagedSessions() {
                 <button
                   v-else-if="session.status !== 'active'"
                   type="button"
-                  :disabled="isUpdatingSessions"
+                  :disabled="sessionActionsDisabled"
                   @click="updateSession(session, 'remove')"
                 >
                   Remover

@@ -339,6 +339,31 @@ describe('account sessions (e2e)', () => {
     await privateResource('developer', currentCookie).expect(200);
   });
 
+  it('preserves the original revocation when the request is repeated', async () => {
+    const currentCookie = sessionCookie(await login(developerEmail).expect(200));
+    const otherCookie = sessionCookie(await login(developerEmail).expect(200));
+    const otherId = idFromCookie(otherCookie);
+
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      await revokeSession(otherId, currentCookie).expect(204).expect('');
+      const first = await prisma.authSession.findUniqueOrThrow({
+        where: { id: otherId },
+      });
+      expect(first.revokedAt).toEqual(new Date());
+
+      vi.setSystemTime(Date.now() + 1_000);
+      await revokeSession(otherId, currentCookie).expect(204).expect('');
+      expect(
+        await prisma.authSession.findUniqueOrThrow({ where: { id: otherId } }),
+      ).toEqual(first);
+      await privateResource('developer', otherCookie).expect(401);
+      await privateResource('developer', currentCookie).expect(200);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('refuses to revoke the current session or an expired session', async () => {
     const cookie = sessionCookie(await login(developerEmail).expect(200));
     const currentId = idFromCookie(cookie);
@@ -476,6 +501,28 @@ describe('account sessions (e2e)', () => {
       await privateResource('developer', cookie).expect(200);
     },
   );
+
+  it('returns the generic 404 for a repeated removal and preserves the remaining sessions', async () => {
+    const cookie = sessionCookie(await login(developerEmail).expect(200));
+    const { userId } = await prisma.authSession.findUniqueOrThrow({
+      where: { id: idFromCookie(cookie) },
+    });
+    const target = await createEndedSession(userId, 'revoked');
+    await createEndedSession(userId, 'expired');
+    const otherSessions = await prisma.authSession.findMany({
+      where: { id: { not: target.id } },
+      orderBy: { id: 'asc' },
+    });
+
+    await removeSession(target.id, cookie).expect(204).expect('');
+    const repeated = await removeSession(target.id, cookie).expect(404);
+    const missing = await removeSession(randomUUID(), cookie).expect(404);
+    expect(repeated.body).toEqual(missing.body);
+    expect(await prisma.authSession.findMany({ orderBy: { id: 'asc' } })).toEqual(
+      otherSessions,
+    );
+    await privateResource('developer', cookie).expect(200);
+  });
 
   it('refuses to remove the current session or another active session', async () => {
     const currentCookie = sessionCookie(
