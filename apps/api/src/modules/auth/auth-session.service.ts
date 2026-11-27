@@ -170,6 +170,25 @@ export class AuthSessionService {
     }
   }
 
+  async removeOwnedSession(id: string, userId: string): Promise<void> {
+    const now = new Date();
+    const { count } = await this.prisma.authSession.deleteMany({
+      where: {
+        id,
+        userId,
+        OR: [{ revokedAt: { not: null } }, { expiresAt: { lte: now } }],
+      },
+    });
+    if (count > 0) return;
+
+    const session = await this.prisma.authSession.findFirst({
+      where: { id, userId },
+      select: { id: true },
+    });
+    if (!session) throw new NotFoundException();
+    throw new ConflictException();
+  }
+
   async logout(token: string | undefined): Promise<void> {
     if (!token) return;
 

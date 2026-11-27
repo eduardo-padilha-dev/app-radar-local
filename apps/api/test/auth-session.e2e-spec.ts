@@ -401,6 +401,166 @@ describe('account sessions (e2e)', () => {
     await privateResource('developer', otherCookie).expect(200);
   });
 
+  function removeSession(id: string, cookie?: string, requestOrigin = origin) {
+    const resource = request(app.getHttpServer())
+      .delete('/auth/sessions/' + id)
+      .set('Origin', requestOrigin);
+    if (cookie) resource.set('Cookie', cookie);
+    return resource;
+  }
+
+  async function createEndedSession(
+    userId: string,
+    status: 'revoked' | 'expired',
+  ) {
+    const now = Date.now();
+    return prisma.authSession.create({
+      data: {
+        id: randomUUID(),
+        userId,
+        revokedAt: status === 'revoked' ? new Date(now) : null,
+        expiresAt: new Date(now + (status === 'revoked' ? 60_000 : -60_000)),
+      },
+    });
+  }
+
+  it.each(['revoked', 'expired'] as const)(
+    'removes a session marked %s and preserves the account and its other sessions',
+    async (status) => {
+      const cookie = sessionCookie(await login(developerEmail).expect(200));
+      const account = await prisma.user.findUniqueOrThrow({
+        where: { email: developerEmail },
+      });
+      const target = await createEndedSession(account.id, status);
+      await createEndedSession(
+        account.id,
+        status === 'revoked' ? 'expired' : 'revoked',
+      );
+      const otherSessions = await prisma.authSession.findMany({
+        where: { userId: account.id, id: { not: target.id } },
+        orderBy: { id: 'asc' },
+      });
+
+      const response = await removeSession(target.id, cookie)
+        .expect(204)
+        .expect('Cache-Control', 'no-store')
+        .expect('');
+      expect(response.headers['set-cookie']).toBeUndefined();
+      expect(
+        await prisma.authSession.findUnique({ where: { id: target.id } }),
+      ).toBeNull();
+      expect(
+        await prisma.user.findUnique({ where: { id: account.id } }),
+      ).toEqual(account);
+      expect(
+        await prisma.authSession.findMany({
+          where: { userId: account.id },
+          orderBy: { id: 'asc' },
+        }),
+      ).toEqual(otherSessions);
+
+      const listed = await request(app.getHttpServer())
+        .get('/auth/sessions')
+        .set('Cookie', cookie)
+        .expect(200);
+      expect(listed.body).toHaveProperty(
+        'data.sessions.length',
+        otherSessions.length,
+      );
+      expect(listed.body).toHaveProperty(
+        'data.sessions',
+        expect.arrayContaining(
+          otherSessions.map(({ id }) => expect.objectContaining({ id })),
+        ),
+      );
+      await privateResource('developer', cookie).expect(200);
+    },
+  );
+
+  it('refuses to remove the current session or another active session', async () => {
+    const currentCookie = sessionCookie(
+      await login(developerEmail).expect(200),
+    );
+    const otherCookie = sessionCookie(await login(developerEmail).expect(200));
+    const currentId = idFromCookie(currentCookie);
+    const otherId = idFromCookie(otherCookie);
+
+    await removeSession(currentId, currentCookie).expect(409);
+    await removeSession(otherId, currentCookie).expect(409);
+
+    const listed = await request(app.getHttpServer())
+      .get('/auth/sessions')
+      .set('Cookie', currentCookie)
+      .expect(200);
+    expect(listed.body).toHaveProperty(
+      'data.sessions',
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: currentId,
+          status: 'active',
+          isCurrent: true,
+        }),
+        expect.objectContaining({
+          id: otherId,
+          status: 'active',
+          isCurrent: false,
+        }),
+      ]),
+    );
+    await privateResource('developer', currentCookie).expect(200);
+    await privateResource('developer', otherCookie).expect(200);
+  });
+
+  it('returns identical removal responses for another account and a missing session for both roles', async () => {
+    const owner = await prisma.user.findUniqueOrThrow({
+      where: { email: otherDeveloperEmail },
+    });
+    const foreign = await createEndedSession(owner.id, 'revoked');
+    const missingId = randomUUID();
+
+    for (const email of [developerEmail, adminEmail]) {
+      const cookie = sessionCookie(await login(email).expect(200));
+      const missingResponse = await removeSession(missingId, cookie).expect(
+        404,
+      );
+      const foreignResponse = await removeSession(foreign.id, cookie).expect(
+        404,
+      );
+      expect(foreignResponse.body).toEqual(missingResponse.body);
+    }
+
+    expect(
+      await prisma.authSession.findUnique({ where: { id: foreign.id } }),
+    ).toEqual(foreign);
+  });
+
+  it('requires a valid session cookie to remove an ended session', async () => {
+    const account = await prisma.user.findUniqueOrThrow({
+      where: { email: developerEmail },
+    });
+    const target = await createEndedSession(account.id, 'expired');
+
+    await removeSession(target.id).expect(401);
+    await removeSession(target.id, 'radar_session=invalid').expect(401);
+    expect(
+      await prisma.authSession.findUnique({ where: { id: target.id } }),
+    ).toEqual(target);
+  });
+
+  it('rejects invalid session identifiers and disallowed origins for removal', async () => {
+    const cookie = sessionCookie(await login(developerEmail).expect(200));
+    const account = await prisma.user.findUniqueOrThrow({
+      where: { email: developerEmail },
+    });
+    const target = await createEndedSession(account.id, 'expired');
+
+    await removeSession('invalid-uuid', cookie).expect(400);
+    await removeSession(target.id, cookie, 'https://other.example').expect(403);
+    expect(
+      await prisma.authSession.findUnique({ where: { id: target.id } }),
+    ).toEqual(target);
+  });
+
   it('requires authentication to list account sessions', async () => {
     await request(app.getHttpServer()).get('/auth/sessions').expect(401);
   });

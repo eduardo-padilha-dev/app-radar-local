@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   ForbiddenException,
   Get,
   Header,
@@ -221,6 +222,25 @@ export class AuthController {
       req.authenticatedUser.id,
       req.authenticatedSessionId,
     );
+  }
+
+  @Delete('sessions/:id')
+  @ApiOperation({ summary: 'Remove uma sessão encerrada da própria conta' })
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @ApiCookieAuth()
+  @ApiParam({ name: 'id', schema: { type: 'string', format: 'uuid' } })
+  @ApiNoContentResponse({ description: 'Sessão removida.' })
+  @ApiBadRequestResponse({ description: 'UUID de sessão inválido.' })
+  @ApiUnauthorizedResponse({ description: 'Sessão ausente ou inválida.' })
+  @ApiForbiddenResponse({ description: 'Origem não autorizada.' })
+  @ApiNotFoundResponse({ description: 'Sessão não encontrada.' })
+  @ApiConflictResponse({ description: 'Sessão ativa.' })
+  removeSession(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Req() req: AuthenticatedRequest,
+  ): Promise<void> {
+    this.requireSessionOrigin(req);
+    return this.sessions.removeOwnedSession(id, req.authenticatedUser.id);
   }
 
   @Post('register')

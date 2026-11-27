@@ -22,7 +22,7 @@
   - Teste primeiro: com A, revogar B da mesma conta. Exigir 204, B revogada na lista, B recebendo 401 e A ainda válida. Testar tentativa sobre a própria sessão atual e sobre sessão vencida, 404 idêntico para alheia e inexistente mesmo como administrador, 401 sem cookie e 403 com origem recusada. No Vue, conferir a ação disponível e a lista atualizada. O RED inicial é a ausência da revogação remota.
   - Arquivos previstos: apps/api/test/auth-session.e2e-spec.ts, apps/api/src/modules/auth/{auth.controller.ts,auth-session.service.ts}, apps/web/src/features/auth/{PrivateAreaPage.vue,PrivateAreaPage.spec.ts,session.service.ts}, apps/web/src/shared/http/client.ts.
 
-- [ ] **Tarefa 3 — Remover uma sessão encerrada**
+- [x] **Tarefa 3 — Remover uma sessão encerrada**
   - Cobre: CA3, recusa na API de CA4, remoção de CA5 e CA7.
   - Teste primeiro: remover separadamente uma sessão revogada e uma vencida. Exigir 204, exclusão no banco, ausência na lista e preservação da conta e das demais sessões. Testar 409 para a sessão atual e outra sessão ativa, com ambas ainda válidas. Exigir 404 idêntico para alheia e inexistente mesmo como administrador, 401 sem cookie e 403 com origem recusada. No Vue, testar a remoção de uma linha encerrada. O RED inicial é a ausência da rota e da ação de remover.
   - Arquivos previstos: apps/api/test/auth-session.e2e-spec.ts, apps/api/src/modules/auth/{auth.controller.ts,auth-session.service.ts}, apps/web/src/features/auth/{PrivateAreaPage.vue,PrivateAreaPage.spec.ts,session.service.ts}, apps/web/src/shared/http/client.ts.

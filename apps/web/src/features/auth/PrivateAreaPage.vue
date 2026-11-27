@@ -4,6 +4,7 @@ import { RouterLink, useRouter } from "vue-router";
 import { HttpError } from "../../shared/http/client";
 import {
   listSessions,
+  removeSession,
   revokeSession,
   type ManagedSession,
   type ManagedSessionList,
@@ -13,7 +14,9 @@ import { usePrivateSession } from "./usePrivateSession";
 
 const { profile } = defineProps<{ profile: SessionProfile }>();
 const { state, revalidateSession, logoutStatus, endSession } = usePrivateSession(profile);
-const { sessionList, isRevoking, revocationFailed, revoke } = useManagedSessions();
+const { sessionList, isUpdatingSessions, failedAction, updateSession } = useManagedSessions();
+
+type SessionAction = "revoke" | "remove";
 
 const statusLabels: Record<ManagedSession["status"], string> = {
   active: "Ativa",
@@ -34,15 +37,15 @@ function useManagedSessions() {
   >({ status: "loading" });
 
   const listRevision = ref(0);
-  const isRevoking = ref(false);
-  const revocationFailed = ref(false);
+  const isUpdatingSessions = ref(false);
+  const failedAction = ref<SessionAction>();
   let confirmingAccount = false;
 
   watch(
     [state, logoutStatus, listRevision],
     async ([current, logout], _previous, onCleanup) => {
       listState.value = { status: "loading" };
-      revocationFailed.value = false;
+      failedAction.value = undefined;
       if (current.status !== "verified" || logout !== "idle") {
         if (current.status !== "checking") confirmingAccount = false;
         return;
@@ -84,22 +87,25 @@ function useManagedSessions() {
     { immediate: true, flush: "sync" },
   );
 
-  async function revoke(session: ManagedSession) {
+  async function updateSession(session: ManagedSession, action: SessionAction) {
     const currentList = listState.value;
+    const allowed = action === "revoke"
+      ? session.status === "active" && !session.isCurrent
+      : session.status !== "active";
     if (
-      isRevoking.value ||
+      !allowed ||
+      isUpdatingSessions.value ||
       currentList.status !== "ready" ||
-      !currentList.list.sessions.includes(session) ||
-      session.isCurrent ||
-      session.status !== "active"
+      !currentList.list.sessions.includes(session)
     ) {
       return;
     }
 
-    isRevoking.value = true;
-    revocationFailed.value = false;
+    isUpdatingSessions.value = true;
+    failedAction.value = undefined;
     try {
-      await revokeSession(session.id);
+      const request = action === "revoke" ? revokeSession : removeSession;
+      await request(session.id);
       if (
         state.value.status === "verified" &&
         state.value.profile.id === currentList.list.accountId &&
@@ -109,13 +115,13 @@ function useManagedSessions() {
         listRevision.value++;
       }
     } catch {
-      if (listState.value === currentList) revocationFailed.value = true;
+      if (listState.value === currentList) failedAction.value = action;
     } finally {
-      isRevoking.value = false;
+      isUpdatingSessions.value = false;
     }
   }
 
-  return { sessionList: listState, isRevoking, revocationFailed, revoke };
+  return { sessionList: listState, isUpdatingSessions, failedAction, updateSession };
 }
 </script>
 
@@ -133,7 +139,8 @@ function useManagedSessions() {
             <button type="button" @click="revalidateSession">Consultar novamente</button>
           </template>
           <template v-else-if="sessionList.list.accountId === state.profile.id">
-            <p v-if="revocationFailed" role="alert">Não foi possível revogar a sessão.</p>
+            <p v-if="failedAction === 'revoke'" role="alert">Não foi possível revogar a sessão.</p>
+            <p v-else-if="failedAction === 'remove'" role="alert">Não foi possível remover a sessão.</p>
             <ul v-if="sessionList.list.sessions.length">
               <li v-for="session in sessionList.list.sessions" :key="session.id">
                 {{ statusLabels[session.status] }}
@@ -147,10 +154,18 @@ function useManagedSessions() {
                 <button
                   v-if="session.status === 'active' && !session.isCurrent"
                   type="button"
-                  :disabled="isRevoking"
-                  @click="revoke(session)"
+                  :disabled="isUpdatingSessions"
+                  @click="updateSession(session, 'revoke')"
                 >
                   Revogar
+                </button>
+                <button
+                  v-else-if="session.status !== 'active'"
+                  type="button"
+                  :disabled="isUpdatingSessions"
+                  @click="updateSession(session, 'remove')"
+                >
+                  Remover
                 </button>
               </li>
             </ul>

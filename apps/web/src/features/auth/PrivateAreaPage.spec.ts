@@ -94,7 +94,7 @@ it("offers revocation only for another active session and reloads the list on su
     await flushPromises();
 
     const rows = page.findAll("li");
-    expect(rows.map((row) => row.find("button").exists())).toEqual([false, false, false, true]);
+    expect(page.findAll("li button").filter((button) => button.text() === "Revogar")).toHaveLength(1);
     const revoke = rows[3]!.get("button");
     expect(revoke.text()).toBe("Revogar");
     await revoke.trigger("click");
@@ -111,7 +111,7 @@ it("offers revocation only for another active session and reloads the list on su
 
     const updatedRows = page.findAll("li");
     expect(updatedRows[3]?.text()).toContain("Revogada");
-    expect(updatedRows[3]?.find("button").exists()).toBe(false);
+    expect(page.findAll("li button").some((button) => button.text() === "Revogar")).toBe(false);
     expect(updatedRows[0]?.text()).toContain("Sessão atual");
     expect(fetchMock).toHaveBeenLastCalledWith(
       expect.stringMatching(/\/auth\/sessions$/),
@@ -121,6 +121,58 @@ it("offers revocation only for another active session and reloads the list on su
   } finally {
     page.unmount();
     revocation.resolve(new Response(null, { status: 204 }));
+  }
+});
+
+it("removes an ended session and reloads the list on success", async () => {
+  const otherActive = { ...managedSessions[0]!, id: "device-4", isCurrent: false };
+  const removal = deferResponse();
+  let sessions = [...managedSessions, otherActive];
+  const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (input, init) => {
+    const path = String(input);
+    if (path.endsWith("/auth/sessions/device-2") && init?.method === "DELETE") return removal.promise;
+    if (path.endsWith("/auth/sessions")) return sessionList(profile.id, sessions);
+    return validSession();
+  });
+  vi.stubGlobal("fetch", fetchMock);
+
+  await router.push("/entrar");
+  await router.push("/area-privada");
+  const page = mount(App, { global: { plugins: [router] } });
+  try {
+    await flushPromises();
+
+    const rows = page.findAll("li");
+    expect(rows.map((row) => row.findAll("button")[0]?.text())).toEqual([
+      undefined, "Remover", "Remover", "Revogar",
+    ]);
+    const remove = rows[1]!.get("button");
+    await remove.trigger("click");
+    expect(remove.attributes("disabled")).toBeDefined();
+    await remove.trigger("click");
+
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      expect.stringMatching(/\/auth\/sessions\/device-2$/),
+      expect.objectContaining({ method: "DELETE", credentials: "include" }),
+    );
+    sessions = sessions.filter(({ id }) => id !== "device-2");
+    removal.resolve(new Response(null, { status: 204 }));
+    await flushPromises();
+
+    const updatedRows = page.findAll("li");
+    expect(updatedRows).toHaveLength(3);
+    expect(updatedRows[0]?.text()).toContain("Sessão atual");
+    expect(updatedRows[1]?.text()).toContain("Vencida");
+    expect(updatedRows[2]?.text()).toContain("Revogar");
+    expect(page.text()).not.toContain("Revogada");
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      expect.stringMatching(/\/auth\/sessions$/),
+      expect.objectContaining({ method: "GET", credentials: "include" }),
+    );
+    expect(fetchMock.mock.calls.filter(([, init]) => init?.method === "DELETE")).toHaveLength(1);
+  } finally {
+    page.unmount();
+    removal.resolve(new Response(null, { status: 204 }));
   }
 });
 

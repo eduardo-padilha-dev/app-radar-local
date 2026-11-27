@@ -33,6 +33,10 @@ export function patchWithoutContent(path: string, options?: HttpOptions): Promis
   return requestWithoutContent(path, { method: "PATCH", ...options });
 }
 
+export function deleteWithoutContent(path: string, options?: HttpOptions): Promise<void> {
+  return requestWithoutContent(path, { method: "DELETE", ...options });
+}
+
 async function requestWithoutContent(path: string, init: RequestInit): Promise<void> {
   const response = await requestResponse(path, init);
   if (response.status !== 204) throw new HttpError(response.status);

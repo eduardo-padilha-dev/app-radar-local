@@ -1,4 +1,4 @@
-import { get, patchWithoutContent, post, postWithoutContent } from "../../shared/http/client";
+import { deleteWithoutContent, get, patchWithoutContent, post, postWithoutContent } from "../../shared/http/client";
 
 interface LoginInput {
   email: string;
@@ -44,6 +44,10 @@ export function listSessions(): Promise<ManagedSessionList> {
 
 export function revokeSession(id: string): Promise<void> {
   return patchWithoutContent(`/auth/sessions/${encodeURIComponent(id)}/revoke`, { credentials: "include" });
+}
+
+export function removeSession(id: string): Promise<void> {
+  return deleteWithoutContent(`/auth/sessions/${encodeURIComponent(id)}`, { credentials: "include" });
 }
 
 export function logout(): Promise<void> {
