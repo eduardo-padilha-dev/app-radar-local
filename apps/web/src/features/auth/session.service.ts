@@ -11,6 +11,18 @@ export interface SessionProfile {
   role: "DEVELOPER" | "ADMIN";
 }
 
+export interface ManagedSession {
+  id: string;
+  expiresAt: string;
+  status: "active" | "revoked" | "expired";
+  isCurrent: boolean;
+}
+
+export interface ManagedSessionList {
+  accountId: string;
+  sessions: ManagedSession[];
+}
+
 let pendingLogout: Promise<void> | undefined;
 
 function afterLogout<T>(request: () => Promise<T>): Promise<T> {
@@ -24,6 +36,10 @@ export function login(input: LoginInput): Promise<SessionProfile> {
 
 export function getSession(): Promise<SessionProfile> {
   return afterLogout(() => get<SessionProfile>("/auth/session", { credentials: "include" }));
+}
+
+export function listSessions(): Promise<ManagedSessionList> {
+  return afterLogout(() => get<ManagedSessionList>("/auth/sessions", { credentials: "include" }));
 }
 
 export function logout(): Promise<void> {

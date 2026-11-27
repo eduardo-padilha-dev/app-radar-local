@@ -29,6 +29,7 @@ export function readSessionCookie(req: Request): string | undefined {
 
 export interface AuthenticatedRequest extends Request {
   authenticatedUser: SessionProfile;
+  authenticatedSessionId: string;
 }
 
 @Injectable()
@@ -48,7 +49,7 @@ export class AuthSessionGuard implements CanActivate {
     const token = readSessionCookie(req);
     if (!token) throw new UnauthorizedException();
 
-    const profile = await this.sessions.authenticate(token);
+    const { profile, sessionId } = await this.sessions.authenticate(token);
     const requiredRole = this.reflector.getAllAndOverride(RequireRole, [
       context.getHandler(),
       context.getClass(),
@@ -58,6 +59,7 @@ export class AuthSessionGuard implements CanActivate {
     }
 
     req.authenticatedUser = profile;
+    req.authenticatedSessionId = sessionId;
     return true;
   }
 }

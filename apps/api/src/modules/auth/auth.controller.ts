@@ -45,6 +45,7 @@ import {
 } from './auth-session.guard.js';
 import { AuthSessionService } from './auth-session.service.js';
 import { LoginDto } from './dto/login.dto.js';
+import { ManagedSessionList } from './dto/managed-session.dto.js';
 import { SessionProfile } from './dto/session-profile.dto.js';
 import { ApiExceptionFilter } from '../../common/api-exception.filter.js';
 import {
@@ -145,6 +146,27 @@ export class AuthController {
   @ApiUnauthorizedResponse({ description: 'Sessão ausente ou inválida.' })
   session(@Req() req: AuthenticatedRequest): SessionProfile {
     return req.authenticatedUser;
+  }
+
+  @Get('sessions')
+  @ApiOperation({ summary: 'Lista as sessões da própria conta' })
+  @ApiCookieAuth()
+  @ApiExtraModels(ManagedSessionList)
+  @ApiOkResponse({
+    schema: {
+      type: 'object',
+      required: ['data'],
+      properties: {
+        data: { $ref: getSchemaPath(ManagedSessionList) },
+      },
+    },
+  })
+  @ApiUnauthorizedResponse({ description: 'Sessão ausente ou inválida.' })
+  listSessions(@Req() req: AuthenticatedRequest): Promise<ManagedSessionList> {
+    return this.sessions.listOwnedSessions(
+      req.authenticatedUser.id,
+      req.authenticatedSessionId,
+    );
   }
 
   @Get('sessions/:id')

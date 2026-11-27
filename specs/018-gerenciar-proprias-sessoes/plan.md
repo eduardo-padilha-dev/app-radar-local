@@ -12,7 +12,7 @@
 
 ## Tarefas
 
-- [ ] **Tarefa 1 — Listar as próprias sessões**
+- [x] **Tarefa 1 — Listar as próprias sessões**
   - Cobre: CA1, CA1a, listagem de CA5 e 401 da listagem de CA7.
   - Teste primeiro: fazer dois logins com cookies diferentes no PostgreSQL de testes. Conferir estados, prazos e inversão da sessão atual ao alternar cookies. Incluir sessões próprias revogada e vencida, sessão alheia ausente da lista, resposta sem JWT e 401 sem cookie. Verificar que o accountId da resposta pertence à conta autenticada pelo cookie e corresponde à lista devolvida. No Vue, testar a lista renderizada e o retorno ao login quando a listagem dá 401. Para o RED do CA1a, controlar as respostas de GET /auth/session e GET /auth/sessions. Entregar o perfil de A, trocar para B entre as duas chamadas, devolver a lista de B e segurar a confirmação do perfil de B. Verificar que a lista de B fica oculta enquanto o perfil ainda é de A. Liberar a confirmação e verificar que a página só mostra perfil e lista de B após confirmar que pertencem à mesma conta. O RED inicial é a ausência da rota e da lista. No comportamento das rodadas anteriores, o cenário do CA1a fica vermelho porque a tela aceita a lista de B com o perfil de A.
   - Arquivos previstos: apps/api/test/auth-session.e2e-spec.ts, apps/api/src/modules/auth/{auth.controller.ts,auth-session.guard.ts,auth-session.service.ts,dto/managed-session.dto.ts}, apps/web/src/features/auth/{PrivateAreaPage.vue,PrivateAreaPage.spec.ts,session.service.ts}.

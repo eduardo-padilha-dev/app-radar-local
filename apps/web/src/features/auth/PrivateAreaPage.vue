@@ -1,10 +1,86 @@
 <script setup lang="ts">
-import { RouterLink } from "vue-router";
-import { type SessionProfile } from "./session.service";
+import { ref, watch } from "vue";
+import { RouterLink, useRouter } from "vue-router";
+import { HttpError } from "../../shared/http/client";
+import {
+  listSessions,
+  type ManagedSession,
+  type ManagedSessionList,
+  type SessionProfile,
+} from "./session.service";
 import { usePrivateSession } from "./usePrivateSession";
 
 const { profile } = defineProps<{ profile: SessionProfile }>();
 const { state, revalidateSession, logoutStatus, endSession } = usePrivateSession(profile);
+const sessionList = useManagedSessions();
+
+const statusLabels: Record<ManagedSession["status"], string> = {
+  active: "Ativa",
+  revoked: "Revogada",
+  expired: "Vencida",
+};
+const expiryFormat = new Intl.DateTimeFormat("pt-BR", {
+  dateStyle: "short",
+  timeStyle: "short",
+});
+
+function useManagedSessions() {
+  const router = useRouter();
+  const listState = ref<
+    | { status: "loading" }
+    | { status: "failed" }
+    | { status: "ready"; list: ManagedSessionList }
+  >({ status: "loading" });
+
+  let confirmingAccount = false;
+
+  watch(
+    [state, logoutStatus],
+    async ([current, logout], _previous, onCleanup) => {
+      listState.value = { status: "loading" };
+      if (current.status !== "verified" || logout !== "idle") {
+        if (current.status !== "checking") confirmingAccount = false;
+        return;
+      }
+
+      let invalidated = false;
+      onCleanup(() => {
+        invalidated = true;
+      });
+      const isCurrentQuery = () => !invalidated && router.currentRoute.value.name === "private-area";
+
+      let list: ManagedSessionList;
+      try {
+        list = await listSessions();
+      } catch (error) {
+        if (!isCurrentQuery()) return;
+        confirmingAccount = false;
+        if (error instanceof HttpError && error.statusCode === 401) {
+          state.value = { status: "signed-out" };
+          await router.replace({ name: "login" }).catch(() => undefined);
+        } else {
+          listState.value = { status: "failed" };
+        }
+        return;
+      }
+
+      if (!isCurrentQuery()) return;
+      if (list.accountId === current.profile.id) {
+        confirmingAccount = false;
+        listState.value = { status: "ready", list };
+      } else if (confirmingAccount) {
+        confirmingAccount = false;
+        listState.value = { status: "failed" };
+      } else {
+        confirmingAccount = true;
+        await revalidateSession();
+      }
+    },
+    { immediate: true, flush: "sync" },
+  );
+
+  return listState;
+}
 </script>
 
 <template>
@@ -13,6 +89,29 @@ const { state, revalidateSession, logoutStatus, endSession } = usePrivateSession
       <template v-if="logoutStatus === 'idle'">
         <h1>{{ state.profile.role === "ADMIN" ? "Área da administração" : "Área do desenvolvedor" }}</h1>
         <p>Olá, {{ state.profile.name }}.</p>
+        <section aria-labelledby="sessions-heading">
+          <h2 id="sessions-heading">Minhas sessões</h2>
+          <p v-if="sessionList.status === 'loading'" role="status">Consultando suas sessões…</p>
+          <template v-else-if="sessionList.status === 'failed'">
+            <p role="alert">Não foi possível consultar suas sessões.</p>
+            <button type="button" @click="revalidateSession">Consultar novamente</button>
+          </template>
+          <template v-else-if="sessionList.list.accountId === state.profile.id">
+            <ul v-if="sessionList.list.sessions.length">
+              <li v-for="session in sessionList.list.sessions" :key="session.id">
+                {{ statusLabels[session.status] }}
+                <strong v-if="session.isCurrent">Sessão atual</strong>
+                <span>
+                  Válida até
+                  <time :datetime="session.expiresAt">
+                    {{ expiryFormat.format(new Date(session.expiresAt)) }}
+                  </time>
+                </span>
+              </li>
+            </ul>
+            <p v-else>Nenhuma sessão encontrada.</p>
+          </template>
+        </section>
       </template>
       <p v-if="logoutStatus === 'failed'" role="alert">Não foi possível sair da conta.</p>
       <button type="button" :disabled="logoutStatus === 'pending'" @click="endSession">

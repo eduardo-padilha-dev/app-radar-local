@@ -190,6 +190,109 @@ describe('account sessions (e2e)', () => {
       .send({ email, password: submittedPassword });
   }
 
+  it('lists only the authenticated account’s sessions and marks the cookie’s session as current', async () => {
+    const owner = await prisma.user.findUniqueOrThrow({
+      where: { email: developerEmail },
+    });
+    const admin = await prisma.user.findUniqueOrThrow({
+      where: { email: adminEmail },
+    });
+    const firstCookie = sessionCookie(await login(developerEmail).expect(200));
+    const secondCookie = sessionCookie(await login(developerEmail).expect(200));
+    const adminCookie = sessionCookie(await login(adminEmail).expect(200));
+    expect(firstCookie).not.toBe(secondCookie);
+
+    const firstToken = firstCookie.slice('radar_session='.length);
+    const secondToken = secondCookie.slice('radar_session='.length);
+    const jwt = app.get(JwtService);
+    const { sid: firstId } = jwt.decode<{ sid: string }>(firstToken);
+    const { sid: secondId } = jwt.decode<{ sid: string }>(secondToken);
+
+    const past = new Date(Date.now() - 60_000);
+    const expiredId = '10000000-0000-4000-8000-000000000000';
+    const revokedId = '20000000-0000-4000-8000-000000000000';
+    await prisma.authSession.createMany({
+      data: [
+        { id: expiredId, userId: owner.id, expiresAt: past },
+        { id: revokedId, userId: owner.id, expiresAt: past, revokedAt: past },
+      ],
+    });
+    const first = await prisma.authSession.findUniqueOrThrow({
+      where: { id: firstId },
+    });
+    const second = await prisma.authSession.findUniqueOrThrow({
+      where: { id: secondId },
+    });
+    const adminSession = await prisma.authSession.findFirstOrThrow({
+      where: { userId: admin.id },
+    });
+    for (const [cookie, currentId] of [
+      [firstCookie, firstId],
+      [secondCookie, secondId],
+    ]) {
+      const expectedSessions = [
+        ...[first, second].map(({ id, expiresAt }) => ({
+          id,
+          expiresAt: expiresAt.toISOString(),
+          status: 'active',
+          isCurrent: id === currentId,
+        })),
+        {
+          id: expiredId,
+          expiresAt: past.toISOString(),
+          status: 'expired',
+          isCurrent: false,
+        },
+        {
+          id: revokedId,
+          expiresAt: past.toISOString(),
+          status: 'revoked',
+          isCurrent: false,
+        },
+      ];
+      const response = await request(app.getHttpServer())
+        .get('/auth/sessions')
+        .set('Cookie', cookie)
+        .expect(200)
+        .expect('Cache-Control', 'no-store');
+      expect(response.body).toStrictEqual({
+        data: {
+          accountId: owner.id,
+          sessions: expect.arrayContaining(expectedSessions),
+        },
+      });
+      expect(response.body).toHaveProperty(
+        'data.sessions.length',
+        expectedSessions.length,
+      );
+      expect(response.headers['set-cookie']).toBeUndefined();
+      expect(response.text).not.toContain(firstToken);
+      expect(response.text).not.toContain(secondToken);
+    }
+
+    await request(app.getHttpServer())
+      .get('/auth/sessions')
+      .set('Cookie', adminCookie)
+      .expect(200)
+      .expect({
+        data: {
+          accountId: admin.id,
+          sessions: [
+            {
+              id: adminSession.id,
+              expiresAt: adminSession.expiresAt.toISOString(),
+              status: 'active',
+              isCurrent: true,
+            },
+          ],
+        },
+      });
+  });
+
+  it('requires authentication to list account sessions', async () => {
+    await request(app.getHttpServer()).get('/auth/sessions').expect(401);
+  });
+
   it.each([
     {
       email: developerEmail,
