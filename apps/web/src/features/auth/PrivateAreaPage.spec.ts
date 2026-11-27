@@ -176,6 +176,251 @@ it("removes an ended session and reloads the list on success", async () => {
   }
 });
 
+const removalRefusal = "A sessão ainda está ativa e não pode ser removida.";
+const refreshedSessions = managedSessions.map((session) =>
+  session.id === "device-2" ? { ...session, status: "active" } : session,
+);
+
+it("explains a removal refusal and refreshes the still-active session", async () => {
+  const refresh = deferResponse();
+  const removal = deferResponse();
+  let listRequests = 0;
+  const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (input, init) => {
+    const path = String(input);
+    if (path.endsWith("/auth/sessions/device-2") && init?.method === "DELETE") return removal.promise;
+    if (path.endsWith("/auth/sessions")) {
+      return ++listRequests === 1 ? sessionList(profile.id, managedSessions) : refresh.promise;
+    }
+    return validSession();
+  });
+  vi.stubGlobal("fetch", fetchMock);
+
+  await router.push("/entrar");
+  await router.push("/area-privada");
+  const page = mount(App, { global: { plugins: [router] } });
+  try {
+    await flushPromises();
+    const remove = page.findAll("li")[1]!.get("button");
+    expect(remove.text()).toBe("Remover");
+    await remove.trigger("click");
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      expect.stringMatching(/\/auth\/sessions\/device-2$/),
+      expect.objectContaining({ method: "DELETE", credentials: "include" }),
+    );
+
+    removal.resolve(new Response(null, { status: 409 }));
+    await flushPromises();
+    expect(page.get('[role="alert"]').text()).toBe(removalRefusal);
+    expect(listRequests).toBe(2);
+    expect(page.get('[role="status"]').text()).toBe("Consultando suas sessões…");
+
+    refresh.resolve(sessionList(profile.id, refreshedSessions));
+    await flushPromises();
+    const rows = page.findAll("li");
+    expect(rows).toHaveLength(3);
+    expect(rows[0]!.text()).toContain("Sessão atual");
+    expect(rows[1]!.text()).toContain("Ativa");
+    expect(rows[1]!.get("button").text()).toBe("Revogar");
+    expect(page.get('[role="alert"]').text()).toBe(removalRefusal);
+    expect(router.currentRoute.value.name).toBe("private-area");
+  } finally {
+    page.unmount();
+    removal.resolve(new Response(null, { status: 409 }));
+    refresh.resolve(sessionList(profile.id));
+  }
+});
+
+it.each([
+  { firstStatus: 409, sameAccount: true },
+  { firstStatus: 503, sameAccount: true },
+  { firstStatus: 409, sameAccount: false },
+  { firstStatus: 503, sameAccount: false },
+])(
+  "handles a removal refusal with $firstStatus arriving first and same account $sameAccount on retry",
+  async ({ firstStatus, sameAccount }) => {
+    const otherProfile = { ...profile, id: "user-2", name: "Marina" };
+    const confirmedProfile = sameAccount ? profile : otherProfile;
+    const otherExpiry = "2031-01-01T12:00:00.000Z";
+    const otherSessions = [{ ...managedSessions[0]!, id: "device-4", expiresAt: otherExpiry }];
+    const removal = deferResponse();
+    const focusCheck = deferResponse();
+    const retryCheck = deferResponse();
+    let listRequests = 0;
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (input, init) => {
+      const path = String(input);
+      if (path.endsWith("/auth/sessions/device-2") && init?.method === "DELETE") return removal.promise;
+      if (path.endsWith("/auth/sessions")) {
+        if (++listRequests === 1) return sessionList(profile.id, managedSessions);
+        return sessionList(confirmedProfile.id, sameAccount ? refreshedSessions : otherSessions);
+      }
+      throw new Error(`Unexpected request: ${path}`);
+    });
+    fetchMock.mockResolvedValueOnce(validSession());
+    vi.stubGlobal("fetch", fetchMock);
+
+    await router.push("/entrar");
+    await router.push("/area-privada");
+    const page = mount(App, { global: { plugins: [router] } });
+    try {
+      await flushPromises();
+      const remove = page.findAll("li")[1]!.get("button");
+      expect(remove.text()).toBe("Remover");
+      await remove.trigger("click");
+      expect(remove.attributes("disabled")).toBeDefined();
+
+      fetchMock.mockReturnValueOnce(focusCheck.promise);
+      window.dispatchEvent(new Event("focus"));
+      await flushPromises();
+      expect(fetchMock).toHaveBeenLastCalledWith(
+        expect.stringMatching(/\/auth\/session$/),
+        expect.objectContaining({ method: "GET", credentials: "include" }),
+      );
+      expect(page.get('[role="status"]').text()).toBe("Verificando sua sessão…");
+      expect(page.find("section").exists()).toBe(false);
+
+      const refuseRemoval = () => removal.resolve(new Response(null, { status: 409 }));
+      const failFocusCheck = () => focusCheck.resolve(new Response(null, { status: 503 }));
+      const [first, second] = firstStatus === 409
+        ? [refuseRemoval, failFocusCheck]
+        : [failFocusCheck, refuseRemoval];
+      first();
+      await flushPromises();
+      expect(page.find("section").exists()).toBe(false);
+      expect(listRequests).toBe(1);
+
+      second();
+      await flushPromises();
+      expect(page.get('[role="alert"]').text()).toBe("Não foi possível verificar sua sessão.");
+      expect(page.find("section").exists()).toBe(false);
+      expect(page.text()).not.toContain(removalRefusal);
+      expect(listRequests).toBe(1);
+
+      const retry = page.get("button");
+      expect(retry.text()).toBe("Tentar novamente");
+      fetchMock.mockReturnValueOnce(retryCheck.promise);
+      await retry.trigger("click");
+      expect(fetchMock).toHaveBeenLastCalledWith(
+        expect.stringMatching(/\/auth\/session$/),
+        expect.objectContaining({ method: "GET", credentials: "include" }),
+      );
+      expect(page.get('[role="status"]').text()).toBe("Verificando sua sessão…");
+      expect(page.find("section").exists()).toBe(false);
+      expect(listRequests).toBe(1);
+
+      retryCheck.resolve(validSession(confirmedProfile));
+      await flushPromises();
+      expect(page.get("main > p").text()).toBe(`Olá, ${confirmedProfile.name}.`);
+      expect(listRequests).toBe(2);
+      expect(page.findAll('[role="alert"]').map((alert) => alert.text())).toEqual(
+        sameAccount ? [removalRefusal] : [],
+      );
+      const rows = page.findAll("li");
+      expect(rows.map((row) => row.get("time").attributes("datetime"))).toEqual(
+        sameAccount ? [expiresAt, expiresAt, expiresAt] : [otherExpiry],
+      );
+      const activeRows = rows.filter((row) => row.text().includes("Ativa"));
+      expect(activeRows.map((row) => row.findAll("button")[0]?.text())).toEqual(
+        sameAccount ? [undefined, "Revogar"] : [undefined],
+      );
+    } finally {
+      page.unmount();
+      removal.resolve(new Response(null, { status: 409 }));
+      focusCheck.resolve(new Response(null, { status: 503 }));
+      retryCheck.resolve(validSession(confirmedProfile));
+    }
+  },
+);
+
+it.each([true, false])(
+  "keeps a removal refusal after a divergent list only if the same account is reconfirmed (%s)",
+  async (sameAccount) => {
+    const otherProfile = { ...profile, id: "user-2", name: "Marina" };
+    const otherExpiry = "2031-01-01T12:00:00.000Z";
+    const otherSessions = [{ ...managedSessions[0]!, id: "device-4", expiresAt: otherExpiry }];
+    const confirmedProfile = sameAccount ? profile : otherProfile;
+    const removal = deferResponse();
+    const focusCheck = deferResponse();
+    const divergentList = deferResponse();
+    const accountConfirmation = deferResponse();
+    let listRequests = 0;
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (input, init) => {
+      const path = String(input);
+      if (path.endsWith("/auth/sessions/device-2") && init?.method === "DELETE") return removal.promise;
+      if (path.endsWith("/auth/sessions")) {
+        listRequests++;
+        if (listRequests === 1) return sessionList(profile.id, managedSessions);
+        if (listRequests === 2) return divergentList.promise;
+        return sessionList(confirmedProfile.id, sameAccount ? refreshedSessions : otherSessions);
+      }
+      if (path.endsWith("/auth/session") && listRequests === 2) return accountConfirmation.promise;
+      throw new Error(`Unexpected request: ${path}`);
+    });
+    fetchMock.mockResolvedValueOnce(validSession());
+    vi.stubGlobal("fetch", fetchMock);
+
+    await router.push("/entrar");
+    await router.push("/area-privada");
+    const page = mount(App, { global: { plugins: [router] } });
+    try {
+      await flushPromises();
+      await page.findAll("li")[1]!.get("button").trigger("click");
+      fetchMock.mockReturnValueOnce(focusCheck.promise);
+      window.dispatchEvent(new Event("focus"));
+      focusCheck.resolve(new Response(null, { status: 503 }));
+      await flushPromises();
+      removal.resolve(new Response(null, { status: 409 }));
+      await flushPromises();
+      expect(page.find("section").exists()).toBe(false);
+      expect(page.get('[role="alert"]').text()).toBe("Não foi possível verificar sua sessão.");
+
+      fetchMock.mockResolvedValueOnce(validSession());
+      const retry = page.get("button");
+      expect(retry.text()).toBe("Tentar novamente");
+      await retry.trigger("click");
+      await flushPromises();
+      expect(page.get("main > p").text()).toBe("Olá, Ana.");
+      expect(page.get('[role="alert"]').text()).toBe(removalRefusal);
+
+      divergentList.resolve(sessionList(otherProfile.id, otherSessions));
+      await flushPromises();
+      expect(fetchMock).toHaveBeenLastCalledWith(
+        expect.stringMatching(/\/auth\/session$/),
+        expect.objectContaining({ method: "GET", credentials: "include" }),
+      );
+      expect(page.get('[role="status"]').text()).toBe("Verificando sua sessão…");
+      expect(page.find("section").exists()).toBe(false);
+      expect(page.text()).not.toContain(removalRefusal);
+
+      accountConfirmation.resolve(validSession(confirmedProfile));
+      await flushPromises();
+      expect(listRequests).toBe(3);
+      expect(page.get("main > p").text()).toBe(`Olá, ${confirmedProfile.name}.`);
+      const rows = page.findAll("li");
+      expect(rows.map((row) => row.get("time").attributes("datetime"))).toEqual(
+        sameAccount ? [expiresAt, expiresAt, expiresAt] : [otherExpiry],
+      );
+      expect(rows.filter((row) => row.text().includes("Ativa"))).toHaveLength(sameAccount ? 2 : 1);
+      const expectedAlerts = sameAccount ? [removalRefusal] : [];
+      expect(page.findAll('[role="alert"]').map((alert) => alert.text())).toEqual(expectedAlerts);
+
+      fetchMock
+        .mockResolvedValueOnce(validSession())
+        .mockResolvedValueOnce(sessionList(profile.id, refreshedSessions));
+      window.dispatchEvent(new Event("focus"));
+      await flushPromises();
+      expect(page.get("main > p").text()).toBe("Olá, Ana.");
+      expect(page.findAll("li")).toHaveLength(3);
+      expect(page.findAll('[role="alert"]').map((alert) => alert.text())).toEqual(expectedAlerts);
+    } finally {
+      page.unmount();
+      removal.resolve(new Response(null, { status: 409 }));
+      focusCheck.resolve(new Response(null, { status: 503 }));
+      divergentList.resolve(sessionList(otherProfile.id));
+      accountConfirmation.resolve(validSession(confirmedProfile));
+    }
+  },
+);
+
 it("requires a new login when listing sessions returns 401", async () => {
   vi.stubGlobal("fetch", vi.fn<typeof fetch>().mockImplementation(async (input) =>
     String(input).endsWith("/auth/sessions")
