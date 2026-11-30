@@ -2,7 +2,7 @@
 
 ## Decisões técnicas
 
-- Criar `Order` e `Payment` no Prisma, com relação de um desenvolvedor para vários pedidos e de um pedido para várias tentativas. Guardar valores em centavos inteiros e moeda BRL. O pedido aberto é único por conta e o ID de pagamento do gateway é único por provedor quando presente. Versionar as restrições no PostgreSQL junto com a migration.
+- Criar `Order` e `Payment` no Prisma, com relação de um desenvolvedor para vários pedidos e de um pedido para várias tentativas. Guardar valores monetários como Decimal com duas casas no PostgreSQL e moeda BRL. O pedido aberto é único por conta e o ID de pagamento do gateway é único por provedor quando presente. Versionar as restrições no PostgreSQL junto com a migration.
 - Concentrar o fluxo HTTP em `apps/api/src/modules/payments/` e o acesso ao Mercado Pago em `apps/api/src/integrations/mercado-pago/`. Reusar o cookie de sessão, a autorização de desenvolvedor, a validação de origem nas mutações da interface, os DTOs, o envelope de resposta e o filtro global. A consulta e a cobrança verificam o dono do pedido no serviço. Apenas o webhook é público no módulo.
 - Contrato previsto: `POST /checkout/orders` inicia ou retoma, `GET /checkout/orders/:id` devolve a situação registrada e a validade, `GET /checkout/configuration` entrega a chave pública e os dados de inicialização do pagador autenticado, `POST /checkout/orders/:id/payments` envia uma tentativa e `POST /webhooks/mercadopago` recebe notificações. O frontend envia o token e os dados permitidos do Brick e descarta o valor devolvido pelo formulário. O DTO conserva a validação estrita do projeto.
 - Vincular um identificador estável de envio do cliente à tentativa local para distinguir repetição de nova tentativa, inclusive após recusa. Gravar a tentativa antes da requisição externa e usar o ID interno dela como chave de idempotência do gateway. Enviar o ID do pedido em `external_reference` e o ID local da tentativa em metadados para correlacionar uma notificação que chegue antes da resposta HTTP. Serializar a seleção da tentativa ativa no banco e manter a chamada de rede fora da transação. Token, dados do cartão e documento do pagador ficam fora do banco e dos logs.
@@ -13,7 +13,7 @@
 
 - [ ] **Tarefa 1 — Abrir ou retomar o pedido**
   - Cobre: CA1, criação e retomada.
-  - Teste primeiro: no PostgreSQL de teste, abrir o checkout autenticado e verificar um pedido a 990 centavos em BRL. Disparar dois inícios concorrentes para a mesma conta e conferir um único pedido aberto com o mesmo ID nas respostas. Com o pedido anterior pago, iniciar outro e preservar o anterior. O RED é a ausência da rota, da persistência e da proteção contra concorrência.
+  - Teste primeiro: no PostgreSQL de teste, abrir o checkout autenticado e verificar um pedido de R$ 9,90 em BRL, equivalente a 990 centavos, persistido como Decimal. Disparar dois inícios concorrentes para a mesma conta e conferir um único pedido aberto com o mesmo ID nas respostas. Com o pedido anterior pago, iniciar outro e preservar o anterior. O RED é a ausência da rota, da persistência e da proteção contra concorrência.
   - Arquivos previstos: `apps/api/prisma/schema.prisma`, `apps/api/prisma/migrations/`, `apps/api/src/app.module.ts`, `apps/api/src/modules/payments/`, `apps/api/test/checkout.e2e-spec.ts`.
 
 - [ ] **Tarefa 2 — Consultar o próprio pedido**
