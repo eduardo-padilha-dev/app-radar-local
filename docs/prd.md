@@ -196,7 +196,7 @@ alterar marcações exige plano válido.
 
 **Regras relacionadas:** RN02, RN06, RN07, RN12, RN14.
 
-### US08 — Contratar e renovar o plano de acesso · `Must Have` · `M` · Status: `🟡 Ready`
+### US08 — Contratar e renovar o plano de acesso · `Must Have` · `M` · Status: `🟢 Live`
 
 **Como** desenvolvedor, **eu quero** pagar pelo plano de 30 dias **para que** eu
 possa utilizar as buscas e o acompanhamento do Radar Local.
