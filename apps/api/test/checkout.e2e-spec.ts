@@ -226,7 +226,7 @@ describe('checkout orders (e2e)', () => {
     const id: string = opened.body.data.id;
 
     await getOrder(id, account.cookie).expect(200, {
-      data: { ...opened.body.data, accessExpiresAt: null },
+      data: { ...opened.body.data, accessExpiresAt: null, latestPayment: null },
     });
   });
 
@@ -282,6 +282,7 @@ describe('checkout orders (e2e)', () => {
       data: {
         ...opened.body.data,
         accessExpiresAt: accessExpiresAt.toISOString(),
+        latestPayment: null,
       },
     });
     expect(
@@ -297,7 +298,8 @@ describe('checkout orders (e2e)', () => {
   function payOrder(id: string, cookie?: string, requestOrigin = origin) {
     const query = request(app.getHttpServer())
       .post(`/checkout/orders/${id}/payments`)
-      .set('Origin', requestOrigin);
+      .set('Origin', requestOrigin)
+      .set('Idempotency-Key', randomUUID());
     return cookie ? query.set('Cookie', cookie) : query;
   }
 
@@ -386,8 +388,361 @@ describe('checkout orders (e2e)', () => {
       data: { id: attempt?.id, status: 'PENDING' },
     });
     await getOrder(id, account.cookie).expect(200, {
-      data: { ...opened.body.data, amount: '11.47', accessExpiresAt: null },
+      data: {
+        ...opened.body.data,
+        amount: '11.47',
+        accessExpiresAt: null,
+        latestPayment: response.body.data,
+      },
     });
+  });
+
+  it('reuses the in-flight attempt across concurrent submissions and after a timeout', async () => {
+    const account = await login();
+    const accessExpiresAt = new Date('2040-06-15T12:00:00.000Z');
+    await prisma.user.update({
+      where: { id: account.id },
+      data: { accessExpiresAt },
+    });
+    const opened = await startOrder(account.cookie).expect(200);
+    const id: string = opened.body.data.id;
+    const submissionId = randomUUID();
+    const gatewayEntered = deferred<RequestInit | undefined>();
+    const gatewayTimeout = deferred<void>();
+
+    gateway.mockImplementationOnce(async (_url, init) => {
+      gatewayEntered.resolve(init);
+      await gatewayTimeout.promise;
+      throw new DOMException('Gateway timed out', 'TimeoutError');
+    });
+
+    const first = payOrder(id, account.cookie)
+      .set('Idempotency-Key', submissionId)
+      .send(cardPayment)
+      .then((response) => response);
+    try {
+      const init = await Promise.race([
+        gatewayEntered.promise,
+        first.then((response) => {
+          throw new Error(
+            `First submission returned HTTP ${response.status} before entering the gateway`,
+          );
+        }),
+      ]);
+      const [attempt] = await storedPayments(id);
+      expect(new Headers(init?.headers).get('X-Idempotency-Key')).toBe(
+        attempt.id,
+      );
+
+      await payOrder(id, account.cookie)
+        .set('Idempotency-Key', submissionId)
+        .send(cardPayment)
+        .expect(201, {
+          data: { id: attempt.id, status: 'PENDING' },
+        });
+      await payOrder(id, account.cookie).send(cardPayment).expect(409);
+    } finally {
+      gatewayTimeout.resolve();
+      await first;
+    }
+    expect((await first).status).toBe(502);
+
+    const [attempt] = await storedPayments(id);
+    expect(attempt).toMatchObject({
+      status: 'PENDING',
+      providerPaymentId: null,
+    });
+    await payOrder(id, account.cookie).send(cardPayment).expect(409);
+    await getOrder(id, account.cookie).expect(200, {
+      data: {
+        ...opened.body.data,
+        accessExpiresAt: accessExpiresAt.toISOString(),
+        latestPayment: { id: attempt.id, status: 'PENDING' },
+      },
+    });
+
+    const replayEntered = deferred<RequestInit | undefined>();
+    const replayResult = deferred<void>();
+    const providerPaymentId = '927160609';
+    gateway.mockImplementationOnce(async (_url, init) => {
+      replayEntered.resolve(init);
+      await replayResult.promise;
+      return Response.json({
+        id: Number(providerPaymentId),
+        status: 'in_process',
+      });
+    });
+
+    const replay = payOrder(id, account.cookie)
+      .set('Idempotency-Key', submissionId)
+      .send(cardPayment)
+      .then((response) => response);
+    const expectedPayment = { data: { id: attempt.id, status: 'PENDING' } };
+    try {
+      const init = await Promise.race([
+        replayEntered.promise,
+        replay.then((response) => {
+          throw new Error(
+            `Replay returned HTTP ${response.status} without resending the attempt to the gateway`,
+          );
+        }),
+      ]);
+      expect(new Headers(init?.headers).get('X-Idempotency-Key')).toBe(
+        attempt.id,
+      );
+      expect(init?.body).toBe(gateway.mock.calls[0][1]?.body);
+
+      await payOrder(id, account.cookie)
+        .set('Idempotency-Key', submissionId)
+        .send(cardPayment)
+        .expect(201, expectedPayment);
+      await payOrder(id, account.cookie).send(cardPayment).expect(409);
+      expect(await storedPayments(id)).toStrictEqual([attempt]);
+    } finally {
+      replayResult.resolve();
+      await replay;
+    }
+    expect(await replay).toMatchObject({ status: 201, body: expectedPayment });
+
+    await payOrder(id, account.cookie)
+      .set('Idempotency-Key', submissionId)
+      .send(cardPayment)
+      .expect(201, expectedPayment);
+    expect(gateway).toHaveBeenCalledTimes(2);
+    expect(await storedPayments(id)).toStrictEqual([
+      { ...attempt, providerPaymentId },
+    ]);
+    await getOrder(id, account.cookie).expect(200, {
+      data: {
+        ...opened.body.data,
+        accessExpiresAt: accessExpiresAt.toISOString(),
+        latestPayment: expectedPayment.data,
+      },
+    });
+  });
+
+  it('resends an unresolved attempt persisted before the gateway call', async () => {
+    const account = await login();
+    const opened = await startOrder(account.cookie).expect(200);
+    const id: string = opened.body.data.id;
+    const submissionId = randomUUID();
+    const attempt = await prisma.payment.create({
+      data: {
+        orderId: id,
+        submissionId,
+        provider: 'MERCADO_PAGO',
+        amount: '9.90',
+        currency: 'BRL',
+      },
+    });
+    gateway.mockResolvedValueOnce(
+      Response.json({ id: 927160608, status: 'rejected' }),
+    );
+
+    await payOrder(id, account.cookie)
+      .set('Idempotency-Key', submissionId)
+      .send(cardPayment)
+      .expect(201, { data: { id: attempt.id, status: 'REJECTED' } });
+
+    expect(gateway).toHaveBeenCalledTimes(1);
+    expect(
+      new Headers(gateway.mock.calls[0][1]?.headers).get('X-Idempotency-Key'),
+    ).toBe(attempt.id);
+    expect(await storedPayments(id)).toEqual([
+      expect.objectContaining({
+        id: attempt.id,
+        providerPaymentId: '927160608',
+        status: 'REJECTED',
+      }),
+    ]);
+  });
+
+  it('recovers an expired send reservation and ignores a late result from its owner', async () => {
+    const account = await login();
+    const opened = await startOrder(account.cookie).expect(200);
+    const id: string = opened.body.data.id;
+    const submissionId = randomUUID();
+    const firstEntered = deferred<void>();
+    const firstResult = deferred<void>();
+    const replayEntered = deferred<void>();
+    const replayResult = deferred<void>();
+
+    gateway
+      .mockImplementationOnce(async () => {
+        firstEntered.resolve();
+        await firstResult.promise;
+        return Response.json({ id: 927160606, status: 'rejected' });
+      })
+      .mockImplementationOnce(async () => {
+        replayEntered.resolve();
+        await replayResult.promise;
+        return Response.json({ id: 927160607, status: 'in_process' });
+      });
+
+    const first = payOrder(id, account.cookie)
+      .set('Idempotency-Key', submissionId)
+      .send(cardPayment)
+      .then((response) => response);
+    try {
+      await Promise.race([
+        firstEntered.promise,
+        first.then((response) => {
+          throw new Error(
+            `First submission returned HTTP ${response.status} before entering the gateway`,
+          );
+        }),
+      ]);
+      const [attempt] = await storedPayments(id);
+      await prisma.payment.update({
+        where: { id: attempt.id },
+        data: { dispatchExpiresAt: new Date(0) },
+      });
+
+      const replay = payOrder(id, account.cookie)
+        .set('Idempotency-Key', submissionId)
+        .send(cardPayment)
+        .then((response) => response);
+      const expectedPayment = {
+        status: 201,
+        body: { data: { id: attempt.id, status: 'PENDING' } },
+      };
+      try {
+        await Promise.race([
+          replayEntered.promise,
+          replay.then((response) => {
+            throw new Error(
+              `Replay returned HTTP ${response.status} without reclaiming the expired reservation`,
+            );
+          }),
+        ]);
+        firstResult.resolve();
+        expect(await first).toMatchObject(expectedPayment);
+        expect(await storedPayments(id)).toStrictEqual([attempt]);
+      } finally {
+        replayResult.resolve();
+        await replay;
+      }
+      expect(await replay).toMatchObject(expectedPayment);
+      expect(await storedPayments(id)).toStrictEqual([
+        { ...attempt, providerPaymentId: '927160607' },
+      ]);
+      expect(
+        gateway.mock.calls.map(([, init]) =>
+          new Headers(init?.headers).get('X-Idempotency-Key'),
+        ),
+      ).toEqual([attempt.id, attempt.id]);
+    } finally {
+      firstResult.resolve();
+      await first;
+    }
+  });
+
+  it('surfaces a confirmed refusal, replays it, and gives a deliberate retry its own key', async () => {
+    const account = await login();
+    const opened = await startOrder(account.cookie).expect(200);
+    const id: string = opened.body.data.id;
+    const declinedId = randomUUID();
+    const retry = {
+      ...cardPayment,
+      token: 'checkout-test-new-card-token',
+    };
+    gateway
+      .mockResolvedValueOnce(
+        Response.json({ id: 927160610, status: 'rejected' }, { status: 201 }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({ id: 927160611, status: 'in_process' }, { status: 201 }),
+      );
+
+    const refusal = await payOrder(id, account.cookie)
+      .set('Idempotency-Key', declinedId)
+      .send(cardPayment)
+      .expect(201);
+    const refusedAttemptId: string = refusal.body.data.id;
+    expect(refusal.body.data.status).toBe('REJECTED');
+    await getOrder(id, account.cookie).expect(200, {
+      data: {
+        ...opened.body.data,
+        accessExpiresAt: null,
+        latestPayment: { id: refusedAttemptId, status: 'REJECTED' },
+      },
+    });
+    await payOrder(id, account.cookie)
+      .set('Idempotency-Key', declinedId)
+      .send(cardPayment)
+      .expect(201, refusal.body);
+    expect(gateway).toHaveBeenCalledTimes(1);
+
+    const next = await payOrder(id, account.cookie).send(retry).expect(201);
+    const nextAttemptId: string = next.body.data.id;
+    expect(nextAttemptId).not.toBe(refusedAttemptId);
+    expect(next.body.data.status).toBe('PENDING');
+    await payOrder(id, account.cookie)
+      .set('Idempotency-Key', declinedId)
+      .send(cardPayment)
+      .expect(201, refusal.body);
+    expect(
+      gateway.mock.calls.map(([, init]) =>
+        new Headers(init?.headers).get('X-Idempotency-Key'),
+      ),
+    ).toEqual([refusedAttemptId, nextAttemptId]);
+    expect(await storedPayments(id)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: refusedAttemptId,
+          providerPaymentId: '927160610',
+          status: 'REJECTED',
+        }),
+        expect.objectContaining({
+          id: nextAttemptId,
+          providerPaymentId: '927160611',
+          status: 'PENDING',
+        }),
+      ]),
+    );
+    expect(await storedPayments(id)).toHaveLength(2);
+  });
+
+  it('blocks a new attempt when a payment recorded before submission IDs is unresolved', async () => {
+    const account = await login();
+    const opened = await startOrder(account.cookie).expect(200);
+    const id: string = opened.body.data.id;
+    const legacy = await prisma.payment.create({
+      data: {
+        orderId: id,
+        provider: 'MERCADO_PAGO',
+        amount: '9.90',
+        currency: 'BRL',
+      },
+    });
+
+    await payOrder(id, account.cookie).send(cardPayment).expect(409);
+    await getOrder(id, account.cookie).expect(200, {
+      data: {
+        ...opened.body.data,
+        accessExpiresAt: null,
+        latestPayment: { id: legacy.id, status: 'PENDING' },
+      },
+    });
+    expect(await storedPayments(id)).toHaveLength(1);
+    expect(gateway).not.toHaveBeenCalled();
+  });
+
+  it('requires a valid submission key before creating an attempt', async () => {
+    const account = await login();
+    const opened = await startOrder(account.cookie).expect(200);
+    const id: string = opened.body.data.id;
+
+    await payOrder(id, account.cookie)
+      .unset('Idempotency-Key')
+      .send(cardPayment)
+      .expect(400);
+    await payOrder(id, account.cookie)
+      .set('Idempotency-Key', 'invalid-id')
+      .send(cardPayment)
+      .expect(400);
+    expect(await storedPayments(id)).toEqual([]);
+    expect(gateway).not.toHaveBeenCalled();
   });
 
   it('rejects a client amount or a non-card payment before calling the gateway', async () => {
@@ -469,3 +824,11 @@ describe('checkout orders (e2e)', () => {
     expect(await storedPayments(id)).toEqual([]);
   });
 });
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((finish) => {
+    resolve = finish;
+  });
+  return { promise, resolve };
+}

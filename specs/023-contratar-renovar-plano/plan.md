@@ -26,7 +26,7 @@
   - Teste primeiro: com um dublê do gateway, verificar que a tentativa já existe antes da chamada e que a requisição usa valor do pedido, e-mail da conta, uma parcela, referência do pedido e chave da tentativa. Conferir a persistência do ID externo e o retorno da chave pública pela API. Enviar campo de valor indevido, usar sessão ausente e usar outra conta. Cada caso deve terminar sem chamada ao gateway. O RED é a ausência das rotas, do adaptador e do registro de pagamento.
   - Arquivos previstos: `apps/api/prisma/schema.prisma`, `apps/api/prisma/migrations/`, `apps/api/src/modules/payments/`, `apps/api/src/integrations/mercado-pago/`, `apps/api/src/config/environment.ts`, `apps/api/test/checkout.e2e-spec.ts`.
 
-- [ ] **Tarefa 4 — Controlar a repetição de tentativas**
+- [x] **Tarefa 4 — Controlar a repetição de tentativas**
   - Cobre: CA4 e CA5.
   - Teste primeiro: simular envio concorrente, timeout e repetição do mesmo envio. Conferir uma única tentativa ativa, a mesma chave de idempotência em qualquer reenvio ao gateway e a validade intacta enquanto o resultado for desconhecido. Após recusa confirmada, repetir a requisição antiga e comprovar que ela não abre tentativa. Enviar uma nova tentativa deliberada no mesmo pedido e verificar novo registro e nova chave. O RED é a falta de distinção entre repetição, estado desconhecido e nova tentativa.
   - Arquivos previstos: `apps/api/src/integrations/mercado-pago/mercado-pago.service.ts`, `apps/api/src/modules/payments/`, `apps/api/prisma/schema.prisma`, `apps/api/prisma/migrations/` se a restrição exigir ajuste, `apps/api/test/checkout.e2e-spec.ts`.

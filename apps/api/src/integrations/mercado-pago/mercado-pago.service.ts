@@ -7,6 +7,8 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { readSandboxPaymentCredentials } from '../../config/environment.js';
 
+export const paymentRequestTimeoutMs = 10_000;
+
 type PaymentRequest = {
   amount: number;
   orderId: string;
@@ -25,10 +27,15 @@ export class MercadoPagoService {
     return this.getCredentials().publicKey;
   }
 
-  async createPayment(payment: PaymentRequest): Promise<string> {
+  async createPayment(
+    payment: PaymentRequest,
+    deadline: number,
+  ): Promise<{ id: string; rejected: boolean }> {
     const { accessToken } = this.getCredentials();
     let body: unknown;
     try {
+      const remainingMs = Math.ceil(deadline - performance.now());
+      if (remainingMs <= 0) throw new BadGatewayException();
       const response = await fetch('https://api.mercadopago.com/v1/payments', {
         method: 'POST',
         headers: {
@@ -52,7 +59,7 @@ export class MercadoPagoService {
           },
         }),
         redirect: 'error',
-        signal: AbortSignal.timeout(10_000),
+        signal: AbortSignal.timeout(remainingMs),
       });
       if (!response.ok) {
         await response.body?.cancel();
@@ -63,13 +70,16 @@ export class MercadoPagoService {
       throw new BadGatewayException();
     }
 
-    const id =
-      body && typeof body === 'object' && 'id' in body ? body.id : null;
+    if (!body || typeof body !== 'object' || !('id' in body)) {
+      throw new BadGatewayException();
+    }
+    const { id } = body;
+    const rejected = 'status' in body && body.status === 'rejected';
     if (typeof id === 'number' && Number.isSafeInteger(id) && id > 0) {
-      return String(id);
+      return { id: String(id), rejected };
     }
     if (typeof id === 'string' && /^[1-9]\d*$/.test(id)) {
-      return id;
+      return { id, rejected };
     }
     throw new BadGatewayException();
   }

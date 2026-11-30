@@ -1,8 +1,10 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   ForbiddenException,
   Get,
+  Headers,
   HttpCode,
   HttpStatus,
   Inject,
@@ -20,6 +22,7 @@ import {
   ApiCreatedResponse,
   ApiExtraModels,
   ApiForbiddenResponse,
+  ApiHeader,
   ApiNotFoundResponse,
   ApiOkResponse,
   ApiOperation,
@@ -29,6 +32,7 @@ import {
   ApiUnauthorizedResponse,
   getSchemaPath,
 } from '@nestjs/swagger';
+import { isUUID } from 'class-validator';
 import { Role } from '../../../generated/prisma/enums.js';
 import {
   RequireRole,
@@ -80,7 +84,7 @@ export class CheckoutController {
   @ApiCookieAuth()
   @ApiOperation({ summary: 'Consulta um pedido da própria conta' })
   @ApiParam({ name: 'id', schema: { type: 'string', format: 'uuid' } })
-  @ApiExtraModels(CheckoutOrderDetails)
+  @ApiExtraModels(CheckoutOrderDetails, CheckoutPayment)
   @ApiOkResponse({
     schema: {
       type: 'object',
@@ -127,7 +131,13 @@ export class CheckoutController {
   @Post('orders/:id/payments')
   @RequireRole(Role.DEVELOPER)
   @ApiCookieAuth()
-  @ApiOperation({ summary: 'Registra e envia uma tentativa de pagamento' })
+  @ApiOperation({ summary: 'Registra ou retoma uma tentativa de pagamento' })
+  @ApiHeader({
+    name: 'Idempotency-Key',
+    required: true,
+    schema: { type: 'string', format: 'uuid' },
+    description: 'UUID v4 gerado pelo cliente e reutilizado no mesmo envio.',
+  })
   @ApiParam({ name: 'id', schema: { type: 'string', format: 'uuid' } })
   @ApiExtraModels(CheckoutPayment)
   @ApiCreatedResponse({
@@ -140,21 +150,34 @@ export class CheckoutController {
     },
   })
   @ApiBadRequestResponse({
-    description: 'UUID de pedido ou dados de pagamento inválidos.',
+    description:
+      'UUID de pedido, chave de envio ou dados de pagamento inválidos.',
   })
   @ApiUnauthorizedResponse({ description: 'Sessão ausente ou inválida.' })
   @ApiForbiddenResponse({ description: 'Papel ou origem não autorizados.' })
   @ApiNotFoundResponse({ description: 'Pedido não encontrado.' })
-  @ApiConflictResponse({ description: 'Pedido não aceita pagamento.' })
+  @ApiConflictResponse({
+    description:
+      'Pedido não aceita um novo pagamento ou tem uma tentativa pendente.',
+  })
   @ApiBadGatewayResponse({ description: 'Resposta de pagamento indisponível.' })
   @ApiServiceUnavailableResponse({ description: 'Checkout indisponível.' })
   payOrder(
     @Param('id', ParseUUIDPipe) id: string,
     @Req() req: AuthenticatedRequest,
     @Body() input: SubmitCheckoutPayment,
+    @Headers('idempotency-key') idempotencyKey: string | undefined,
   ): Promise<CheckoutPayment> {
     this.assertWebOrigin(req);
-    return this.checkout.submitPayment(id, req.authenticatedUser.id, input);
+    if (!idempotencyKey || !isUUID(idempotencyKey, '4')) {
+      throw new BadRequestException('Idempotency-Key deve ser um UUID v4.');
+    }
+    return this.checkout.submitPayment(
+      id,
+      req.authenticatedUser.id,
+      idempotencyKey,
+      input,
+    );
   }
 
   private assertWebOrigin(req: AuthenticatedRequest): void {
