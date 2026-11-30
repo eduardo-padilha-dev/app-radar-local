@@ -14,9 +14,9 @@ A negociação acontece fora da plataforma.
 O produto prevê uma demonstração limitada e um plano de acesso por 30 dias,
 com renovação manual. Preço e limites do plano ainda estão em definição.
 
-**Etapa atual:** fundação do monorepo — Atividade 08.
-API e frontend de demonstração, sem funcionalidades de negócio. O banco de
-desenvolvimento nasce vazio, sem modelos Prisma nem migrations.
+**Etapa atual:** Entrega 2 — Backend e TDD. A API e o frontend já cobrem
+cadastro, confirmação de e-mail, entrada e saída da conta e gestão das sessões.
+As migrations criam as tabelas de usuários, confirmações de e-mail e sessões.
 
 ## Autores
 
@@ -87,26 +87,63 @@ Configure `apps/web/.env`:
 VITE_API_URL="http://localhost:3000"
 ```
 
-Suba o PostgreSQL e aguarde o banco aceitar conexões. A porta 5433 é a porta
-local. Dentro do contêiner, o PostgreSQL usa a porta 5432.
+Suba o PostgreSQL e aguarde o `pg_isready` informar que o banco aceita conexões.
+A porta local é 5433. Dentro do contêiner, o PostgreSQL usa a porta 5432.
 
 ```bash
 docker compose up -d
 docker compose exec db pg_isready -U app -d appdb
+```
+
+Aplique as migrations e gere o cliente Prisma:
+
+```bash
 npm exec -w apps/api -- prisma migrate deploy
 npm exec -w apps/api -- prisma generate
 ```
 
-Em terminais separados, partindo da raiz, execute `npm run api` e `npm run web`.
-Abra o [cadastro](http://localhost:5173/criar-conta). A API atende em
-<http://localhost:3000>. Use `Ctrl+C` para parar cada servidor.
-`npm start` inicia a API sem watch.
+Em terminais separados, partindo da raiz, execute `npm run api` para iniciar a
+API em <http://localhost:3000> e `npm run web` para iniciar o frontend em
+<http://localhost:5173>. Use `Ctrl+C` para parar cada servidor.
+`npm start` inicia a API sem recarregamento automático.
 
-Para verificar a confirmação manualmente, cadastre um e-mail que você possa
-acessar e abra o link recebido. A página indica se o e-mail foi confirmado e,
-quando o link expirou, oferece o reenvio. Se o cadastro informar que o envio
-inicial ficou sem confirmação, solicite outro link nessa tela. A resposta ao
-pedido orienta a conferir a caixa de entrada sem garantir a entrega.
+### Entrar na conta e consultar a API pelo Swagger
+
+1. Em um banco novo, crie uma conta em [Criar conta](http://localhost:5173/criar-conta).
+   Para demonstrar a confirmação de e-mail, use um endereço que você possa
+   acessar e abra o link recebido. Se o link expirar ou o envio inicial ficar
+   sem confirmação, solicite outro na tela de confirmação. O login e a gestão
+   de sessões também funcionam enquanto o e-mail está pendente.
+2. Abra [Entrar](http://localhost:5173/entrar), informe o e-mail e a senha e
+   confirme que a área privada abriu. A API entrega o JWT no cookie
+   `HttpOnly` `radar_session`, que o navegador guarda e envia automaticamente.
+3. Na mesma janela ou perfil do navegador, abra o [Swagger](http://localhost:3000/docs/).
+   Use `localhost` nas duas abas. Em `GET /auth/session`, clique em
+   **Try it out** e **Execute**. A resposta `200` contém o perfil em `data`.
+   Em `GET /auth/sessions`, a resposta `200` lista as sessões da conta e
+   identifica a atual com `isCurrent: true`.
+4. Para conferir as recusas, execute `GET /auth/session` no Swagger em uma
+   janela privada sem login (`401`). Na janela autenticada como desenvolvedor,
+   execute `GET /admin/access` (`403`). Para ver a validação dos campos,
+   envie `{}` em `POST /auth/register` no Swagger (`400`).
+
+O `CORS_ORIGIN` do Quick Start permite o login e as alterações de sessão
+a partir do frontend. O Swagger usa a origem da API, então o login direto no
+Swagger retorna `403` com essa configuração. Use **Entrar** para iniciar a
+sessão e faça as consultas no Swagger com o cookie da mesma janela.
+
+### Demonstrar a criação, revogação e remoção de sessões
+
+1. Depois de entrar na conta, repita o login com a mesma conta em outra
+   janela privada ou outro perfil do navegador. Cada login cria uma sessão.
+2. Na primeira janela, execute novamente `GET /auth/sessions` no Swagger.
+   Confira as duas sessões ativas e o indicador da sessão atual.
+3. Na área privada da primeira janela, em **Minhas sessões**, clique em
+   **Revogar** na outra sessão. Execute a consulta no Swagger novamente e
+   confira que a outra sessão aparece como `revoked`.
+4. Na área privada, clique em **Remover** na sessão revogada. Repita a
+   consulta no Swagger para confirmar que a sessão saiu da lista e a
+   sessão atual continua ativa.
 
 ### Testes locais
 
@@ -120,14 +157,16 @@ A suíte de integração usa `TEST_DATABASE_URL` e aplica as migrations ao banco
 teste. O nome desse banco deve terminar em `_test`. Os testes de cadastro e confirmação
 simulam o envio de e-mail.
 
-Execute na raiz:
+Para verificar a API, execute na raiz:
 
 ```bash
-npm test
-npm run lint
-npm run typecheck
-npm run build
+npm run test -w apps/api
+npm run test:e2e -w apps/api
+npm run lint -w apps/api
 ```
+
+Para conferir também o frontend, use `npm test` e `npm run lint` na raiz.
+`npm run typecheck` verifica os tipos e `npm run build` compila os dois apps.
 
 O npm usa workspaces (`apps/*`) e um único `package-lock.json` na raiz.
 Não use yarn ou pnpm. `.env`, `node_modules/`, builds e o cliente Prisma gerado
