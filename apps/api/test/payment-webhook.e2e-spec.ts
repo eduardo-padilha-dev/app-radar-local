@@ -278,6 +278,196 @@ describe('Mercado Pago payment webhook (e2e)', () => {
     expect(await storedOrder(order.id)).toEqual(before);
   });
 
+  it('confirms a pending renewal without a session and returns the extended expiry after login', async () => {
+    const order = await createOrder();
+    const attempt = await createAttempt(order.id, paymentId);
+    const details = paymentDetails(order.id, attempt.id);
+    stubLookup(details);
+
+    await webhook().expect(200);
+    expect(await storedOrder(order.id)).toMatchObject({
+      status: 'OPEN',
+      accessGrantedAt: null,
+      payments: [{ status: 'PENDING', confirmedAt: null }],
+      user: { accessExpiresAt },
+    });
+
+    stubLookup({ ...details, status: 'approved' });
+    await webhook().expect(200);
+
+    const confirmed = await storedOrder(order.id);
+    const extendedExpiry = new Date(
+      accessExpiresAt.getTime() + 30 * 24 * 60 * 60 * 1000,
+    );
+    expect(confirmed).toMatchObject({
+      status: 'PAID',
+      accessGrantedAt: expect.any(Date),
+      payments: [
+        {
+          id: attempt.id,
+          providerPaymentId: paymentId,
+          status: 'APPROVED',
+          confirmedAt: confirmed.accessGrantedAt,
+        },
+      ],
+      user: { accessExpiresAt: extendedExpiry },
+    });
+
+    const login = await request(app.getHttpServer())
+      .post('/auth/login')
+      .set('Origin', origin)
+      .send({ email: order.email, password })
+      .expect(200);
+    await request(app.getHttpServer())
+      .get(`/checkout/orders/${order.id}`)
+      .set('Cookie', login.headers['set-cookie'][0].split(';')[0])
+      .expect(200, {
+        data: {
+          id: order.id,
+          amount: '9.90',
+          currency: 'BRL',
+          status: 'PAID',
+          accessExpiresAt: extendedExpiry.toISOString(),
+          latestPayment: { id: attempt.id, status: 'APPROVED' },
+        },
+      });
+  });
+
+  it('grants access once across a racing charge, repeated or stale webhooks and another approved attempt', async () => {
+    const order = await createOrder();
+    const login = await request(app.getHttpServer())
+      .post('/auth/login')
+      .set('Origin', origin)
+      .send({ email: order.email, password })
+      .expect(200);
+    const cookie = login.headers['set-cookie'][0].split(';')[0];
+    const entered = deferred<string>();
+    const settle = deferred<void>();
+    const lookupEntered = deferred<void>();
+    const firstGatewayId = paymentId;
+    const secondGatewayId = String(Number(paymentId) + 1);
+    const otherAttempt = await createAttempt(order.id, secondGatewayId);
+    await prisma.payment.update({
+      where: { id: otherAttempt.id },
+      data: { status: 'REJECTED' },
+    });
+
+    gateway.mockImplementationOnce(async (url, options) => {
+      expect(url).toBe(paymentsUrl);
+      expect(options?.method).toBe('POST');
+      const submitted = await new Response(options?.body).json();
+      const attemptId: string = submitted.metadata.payment_id;
+      entered.resolve(attemptId);
+      await settle.promise;
+      return Response.json({
+        ...paymentDetails(order.id, attemptId),
+        status: 'approved',
+      });
+    });
+
+    const charge = request(app.getHttpServer())
+      .post(`/checkout/orders/${order.id}/payments`)
+      .set('Cookie', cookie)
+      .set('Origin', origin)
+      .set('Idempotency-Key', randomUUID())
+      .send({
+        token: 'webhook-test-card-token',
+        paymentMethodId: 'visa',
+        identification: { type: 'CPF', number: '12345678909' },
+      })
+      .then((response) => response);
+
+    let attemptId: string;
+    try {
+      attemptId = await Promise.race([
+        entered.promise,
+        charge.then((response) => {
+          throw new Error(
+            `Charge ended before contacting the gateway: ${response.status}`,
+          );
+        }),
+      ]);
+      gateway.mockImplementation(async (url, options) => {
+        expect(options?.method).toBe('GET');
+        if (url === collectorUrl) return Response.json({ id: collectorId });
+        expect(url).toBe(`${paymentsUrl}/${firstGatewayId}`);
+        lookupEntered.resolve();
+        await settle.promise;
+        return Response.json({
+          ...paymentDetails(order.id, attemptId),
+          status: 'approved',
+        });
+      });
+
+      const notice = Promise.all([
+        webhook().expect(200),
+        webhook().expect(200),
+      ]);
+      try {
+        await Promise.race([
+          lookupEntered.promise,
+          notice.then(() => {
+            throw new Error('Webhooks ended before consulting the gateway');
+          }),
+        ]);
+      } finally {
+        settle.resolve();
+        await notice;
+      }
+    } finally {
+      settle.resolve();
+      await charge;
+    }
+    expect(await charge).toMatchObject({
+      status: 201,
+      body: { data: { id: attemptId, status: 'APPROVED' } },
+    });
+
+    const confirmed = await storedOrder(order.id);
+    expect(confirmed).toMatchObject({
+      status: 'PAID',
+      accessGrantedAt: expect.any(Date),
+      user: {
+        accessExpiresAt: new Date(
+          accessExpiresAt.getTime() + 30 * 24 * 60 * 60 * 1000,
+        ),
+      },
+    });
+    const details = paymentDetails(order.id, attemptId);
+    for (const status of ['approved', 'pending', 'rejected']) {
+      stubLookup({ ...details, status });
+      await webhook().expect(200);
+      expect(await storedOrder(order.id)).toEqual(confirmed);
+    }
+
+    paymentId = secondGatewayId;
+    stubLookup({
+      ...paymentDetails(order.id, otherAttempt.id),
+      status: 'approved',
+    });
+    await webhook().expect(200);
+
+    const final = await storedOrder(order.id);
+    expect(final).toEqual({
+      ...confirmed,
+      payments: expect.arrayContaining([
+        expect.objectContaining({
+          id: attemptId,
+          providerPaymentId: firstGatewayId,
+          status: 'APPROVED',
+          confirmedAt: confirmed.accessGrantedAt,
+        }),
+        expect.objectContaining({
+          id: otherAttempt.id,
+          providerPaymentId: secondGatewayId,
+          status: 'APPROVED',
+          confirmedAt: expect.any(Date),
+        }),
+      ]),
+    });
+    expect(final.payments).toHaveLength(2);
+  });
+
   it('associates an early webhook with the in-flight charge using authenticated metadata', async () => {
     const order = await createOrder();
     const login = await request(app.getHttpServer())

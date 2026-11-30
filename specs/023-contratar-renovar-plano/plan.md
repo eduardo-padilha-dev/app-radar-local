@@ -36,7 +36,7 @@
   - Teste primeiro: enviar aviso sem sessão com assinatura inválida e exigir `401`, zero consultas ao dublê e banco intacto. Com assinatura válida, consultar pelo ID do aviso e testar divergência de pedido, tentativa, valor, moeda ou recebedor. Cobrir também o aviso que chega antes da resposta da cobrança e verificar a associação pelos dados autenticados. O RED é a ausência da validação e da consulta autenticada.
   - Arquivos previstos: `apps/api/src/integrations/mercado-pago/`, `apps/api/src/modules/payments/`, `apps/api/test/payment-webhook.e2e-spec.ts`.
 
-- [ ] **Tarefa 6 — Confirmar o pedido uma vez**
+- [x] **Tarefa 6 — Confirmar o pedido uma vez**
   - Cobre: CA6, confirmação sem sessão, CA8, confirmação e concessão, e CA9.
   - Teste primeiro: aprovar pela resposta da cobrança e, em outro cenário, por webhook após estado pendente. Conferir pagamento, pedido e validade para primeira contratação, plano ativo e plano vencido. Simular falha ao atualizar a validade e verificar rollback. Concorrer resposta com webhook, repetir avisos, incluir aviso antigo e aprovação de outra tentativa do mesmo pedido. Conferir um registro por ID do gateway, pedido ainda pago e uma única concessão. O RED é a ausência da atualização transacional e da proteção por pedido.
   - Arquivos previstos: `apps/api/prisma/schema.prisma`, `apps/api/prisma/migrations/`, `apps/api/src/integrations/mercado-pago/mercado-pago.service.ts`, `apps/api/src/modules/payments/`, `apps/api/test/checkout.e2e-spec.ts`, `apps/api/test/payment-webhook.e2e-spec.ts`.

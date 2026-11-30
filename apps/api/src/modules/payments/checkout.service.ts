@@ -1,4 +1,5 @@
 import {
+  BadGatewayException,
   ConflictException,
   Inject,
   Injectable,
@@ -24,6 +25,7 @@ import type {
   CheckoutPayment,
   SubmitCheckoutPayment,
 } from './dto/checkout-payment.dto.js';
+import { PaymentResultService } from './payment-result.service.js';
 
 const sandboxPlanAmount = '9.90';
 const sandboxPlanCurrency = 'BRL';
@@ -34,6 +36,8 @@ export class CheckoutService {
   constructor(
     @Inject(PrismaService) private readonly prisma: PrismaService,
     @Inject(MercadoPagoService) private readonly gateway: MercadoPagoService,
+    @Inject(PaymentResultService)
+    private readonly paymentResults: PaymentResultService,
   ) {}
 
   async startOrder(userId: string): Promise<CheckoutOrder> {
@@ -68,17 +72,23 @@ export class CheckoutService {
     id: string,
     userId: string,
   ): Promise<CheckoutOrderDetails> {
-    const order = await this.prisma.order.findUnique({
-      where: { id, userId },
-      include: {
-        user: { select: { accessExpiresAt: true } },
-        payments: {
-          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-          take: 1,
-          select: { id: true, status: true },
-        },
-      },
-    });
+    // Read the order, attempt and expiry from the same database snapshot.
+    const [order] = await this.prisma.$transaction(
+      [
+        this.prisma.order.findUnique({
+          where: { id, userId },
+          include: {
+            user: { select: { accessExpiresAt: true } },
+            payments: {
+              orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+              take: 1,
+              select: { id: true, status: true },
+            },
+          },
+        }),
+      ],
+      { isolationLevel: 'RepeatableRead' },
+    );
     if (!order) throw new NotFoundException();
 
     return {
@@ -172,14 +182,8 @@ export class CheckoutService {
 
     if (!dispatch) return { id: payment.id, status: payment.status };
 
-    const reservedAttempt = {
-      id: payment.id,
-      status: PaymentStatus.PENDING,
-      dispatchExpiresAt: dispatch.dispatchExpiresAt,
-    };
-    let result;
     try {
-      result = await this.gateway.createPayment(
+      const result = await this.gateway.createPayment(
         {
           amount: payment.amount.toNumber(),
           orderId: payment.orderId,
@@ -191,35 +195,24 @@ export class CheckoutService {
         },
         dispatch.deadline,
       );
+      const recorded = await this.paymentResults.record(
+        payment.orderId,
+        payment.id,
+        result,
+        dispatch.dispatchExpiresAt,
+      );
+      if (!recorded) throw new BadGatewayException();
+      return recorded;
     } catch (error) {
       await this.prisma.payment.updateMany({
-        where: reservedAttempt,
+        where: {
+          id: payment.id,
+          dispatchExpiresAt: dispatch.dispatchExpiresAt,
+        },
         data: { dispatchExpiresAt: null },
       });
       throw error;
     }
-
-    // A newer reservation or a recorded gateway result takes precedence.
-    const select = { id: true, status: true } as const;
-    const [recordedPayment] = await this.prisma.payment.updateManyAndReturn({
-      where: {
-        ...reservedAttempt,
-        OR: [{ providerPaymentId: null }, { providerPaymentId: result.id }],
-      },
-      data: {
-        dispatchExpiresAt: null,
-        providerPaymentId: result.id,
-        ...(result.rejected ? { status: PaymentStatus.REJECTED } : {}),
-      },
-      select,
-    });
-    return (
-      recordedPayment ??
-      this.prisma.payment.findUniqueOrThrow({
-        where: { id: payment.id },
-        select,
-      })
-    );
   }
 
   private toCheckoutOrder(order: Order) {

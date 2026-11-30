@@ -24,12 +24,20 @@ type PaymentRequest = {
   payerEmail: string;
 };
 
-type VerifiedPaymentDetails = {
+type PaymentDetails = {
   orderId: string;
   paymentId: string;
   amount: string;
   currency: string;
 };
+
+export type PaymentResult = {
+  providerPaymentId: string;
+  status: 'PENDING' | 'REJECTED' | 'APPROVED';
+  details?: PaymentDetails;
+};
+
+type VerifiedPayment = PaymentResult & { details: PaymentDetails };
 
 @Injectable()
 export class MercadoPagoService {
@@ -42,7 +50,7 @@ export class MercadoPagoService {
   async createPayment(
     payment: PaymentRequest,
     deadline: number,
-  ): Promise<{ id: string; rejected: boolean }> {
+  ): Promise<PaymentResult> {
     const { accessToken } = this.getCredentials();
     const body = await this.fetchJson(
       paymentsUrl,
@@ -72,9 +80,18 @@ export class MercadoPagoService {
       deadline,
     );
 
-    const id = normalizeId(body.id);
-    if (!id) throw new BadGatewayException();
-    return { id, rejected: body.status === 'rejected' };
+    const providerPaymentId = normalizeId(body.id);
+    if (!providerPaymentId) throw new BadGatewayException();
+    const status = normalizeStatus(body.status);
+    if (status !== 'APPROVED') return { providerPaymentId, status };
+
+    const details = await this.verifyPaymentDetails(
+      body,
+      accessToken,
+      deadline,
+    );
+    if (!details) throw new BadGatewayException();
+    return { providerPaymentId, status, details };
   }
 
   verifyWebhook(
@@ -99,18 +116,36 @@ export class MercadoPagoService {
 
   async lookupPayment(
     providerPaymentId: string,
-  ): Promise<VerifiedPaymentDetails | null> {
+  ): Promise<VerifiedPayment | null> {
     const { accessToken } = this.getCredentials();
     const deadline = performance.now() + paymentRequestTimeoutMs;
-    const options = {
-      method: 'GET',
-      headers: { Authorization: `Bearer ${accessToken}` },
-    };
     const body = await this.fetchJson(
       `${paymentsUrl}/${providerPaymentId}`,
-      options,
+      {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${accessToken}` },
+      },
       deadline,
     );
+    if (normalizeId(body.id) !== providerPaymentId) return null;
+    const details = await this.verifyPaymentDetails(
+      body,
+      accessToken,
+      deadline,
+    );
+    if (!details) return null;
+    return {
+      providerPaymentId,
+      status: normalizeStatus(body.status),
+      details,
+    };
+  }
+
+  private async verifyPaymentDetails(
+    body: Record<string, unknown>,
+    accessToken: string,
+    deadline: number,
+  ): Promise<PaymentDetails | null> {
     const orderId = body.external_reference;
     const paymentId = isRecord(body.metadata)
       ? body.metadata.payment_id
@@ -120,7 +155,6 @@ export class MercadoPagoService {
     const collectorId = normalizeId(body.collector_id);
 
     if (
-      normalizeId(body.id) !== providerPaymentId ||
       typeof orderId !== 'string' ||
       !isUUID(orderId) ||
       typeof paymentId !== 'string' ||
@@ -132,7 +166,14 @@ export class MercadoPagoService {
       return null;
     }
 
-    const account = await this.fetchJson(accountUrl, options, deadline);
+    const account = await this.fetchJson(
+      accountUrl,
+      {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${accessToken}` },
+      },
+      deadline,
+    );
     const accountId = normalizeId(account.id);
     if (!accountId) throw new BadGatewayException();
     if (collectorId !== accountId) return null;
@@ -192,4 +233,10 @@ function normalizeAmount(value: unknown): string | null {
   return typeof amount === 'string' && /^\d+(?:\.\d+)?$/.test(amount)
     ? amount
     : null;
+}
+
+function normalizeStatus(status: unknown): PaymentResult['status'] {
+  if (status === 'approved') return 'APPROVED';
+  if (status === 'rejected') return 'REJECTED';
+  return 'PENDING';
 }

@@ -2,7 +2,7 @@ import type { INestApplication } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
-import { randomUUID } from 'node:crypto';
+import { randomInt, randomUUID } from 'node:crypto';
 import request from 'supertest';
 import type { App } from 'supertest/types.js';
 import { AppModule } from '../src/app.module.js';
@@ -10,6 +10,7 @@ import { configureApp } from '../src/common/configure-app.js';
 import { PrismaService } from '../src/database/prisma.service.js';
 import { SESSION_COOKIE } from '../src/modules/auth/auth-session.guard.js';
 import { PasswordHasher } from '../src/modules/auth/password-hasher.js';
+import { PaymentResultService } from '../src/modules/payments/payment-result.service.js';
 import { requireTestDatabaseUrl } from './setup-database.js';
 
 const { accessToken, publicKey } = vi.hoisted(() => {
@@ -24,6 +25,7 @@ const { accessToken, publicKey } = vi.hoisted(() => {
   return { accessToken, publicKey };
 });
 
+const planDurationMs = 30 * 24 * 60 * 60 * 1000;
 const origin = 'https://web.example';
 const password = 'checkout test password';
 
@@ -397,6 +399,197 @@ describe('checkout orders (e2e)', () => {
     });
   });
 
+  function stubApprovedCharge(overrides: Record<string, unknown> = {}) {
+    const gatewayId = String(randomInt(100000000, 999999999));
+    gateway.mockImplementation(async (url, options) => {
+      expect(new Headers(options?.headers).get('Authorization')).toBe(
+        `Bearer ${accessToken}`,
+      );
+      if (options?.method === 'GET') {
+        expect(url).toBe('https://api.mercadolibre.com/users/me');
+        return Response.json({ id: 123456 });
+      }
+      expect(url).toBe('https://api.mercadopago.com/v1/payments');
+      expect(options?.method).toBe('POST');
+      const submitted = await new Response(options?.body).json();
+      return Response.json({
+        id: gatewayId,
+        status: 'approved',
+        external_reference: submitted.external_reference,
+        metadata: submitted.metadata,
+        transaction_amount: submitted.transaction_amount,
+        currency_id: 'BRL',
+        collector_id: 123456,
+        ...overrides,
+      });
+    });
+    return gatewayId;
+  }
+
+  it.each([
+    ['first purchase', null],
+    ['renewal of an expired plan', new Date('2000-01-01T00:00:00Z')],
+  ])(
+    'confirms a %s from the charge response',
+    async (_plan, previousExpiry) => {
+      const account = await login();
+      await prisma.user.update({
+        where: { id: account.id },
+        data: { accessExpiresAt: previousExpiry },
+      });
+      const { body } = await startOrder(account.cookie).expect(200);
+      const orderId: string = body.data.id;
+      const providerPaymentId = stubApprovedCharge();
+      const submissionId = randomUUID();
+      const startedAt = Date.now();
+
+      const charge = await payOrder(orderId, account.cookie)
+        .set('Idempotency-Key', submissionId)
+        .send(cardPayment)
+        .expect(201);
+
+      const order = await prisma.order.findUniqueOrThrow({
+        where: { id: orderId },
+        include: {
+          payments: true,
+          user: { select: { accessExpiresAt: true } },
+        },
+      });
+      expect(order).toMatchObject({
+        status: 'PAID',
+        accessGrantedAt: expect.any(Date),
+        payments: [
+          {
+            providerPaymentId,
+            status: 'APPROVED',
+            confirmedAt: order.accessGrantedAt,
+            dispatchExpiresAt: null,
+          },
+        ],
+      });
+      const grantedAt = order.accessGrantedAt!;
+      expect(grantedAt.getTime()).toBeGreaterThanOrEqual(startedAt);
+      expect(grantedAt.getTime()).toBeLessThanOrEqual(Date.now());
+      const expiresAt = new Date(grantedAt.getTime() + planDurationMs);
+      expect(order.user.accessExpiresAt).toEqual(expiresAt);
+      const payment = { id: order.payments[0].id, status: 'APPROVED' };
+      expect(charge.body).toEqual({ data: payment });
+      expect(gateway).toHaveBeenCalledTimes(2);
+
+      await getOrder(orderId, account.cookie).expect(200, {
+        data: {
+          ...body.data,
+          status: 'PAID',
+          accessExpiresAt: expiresAt.toISOString(),
+          latestPayment: payment,
+        },
+      });
+      await payOrder(orderId, account.cookie)
+        .set('Idempotency-Key', submissionId)
+        .send(cardPayment)
+        .expect(201, charge.body);
+      expect(gateway).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it.each([
+    ['order reference', { external_reference: randomUUID() }],
+    ['attempt', { metadata: { payment_id: randomUUID() } }],
+    ['amount', { transaction_amount: '9.9001' }],
+    ['currency', { currency_id: 'USD' }],
+    ['collector', { collector_id: 987654 }],
+  ])(
+    'leaves the purchase unconfirmed when the charge response has a mismatched %s',
+    async (_field, override) => {
+      const account = await login();
+      const { body } = await startOrder(account.cookie).expect(200);
+      const orderId: string = body.data.id;
+      stubApprovedCharge(override);
+
+      await payOrder(orderId, account.cookie).send(cardPayment).expect(502);
+
+      const order = await prisma.order.findUniqueOrThrow({
+        where: { id: orderId },
+        include: {
+          payments: true,
+          user: { select: { accessExpiresAt: true } },
+        },
+      });
+      expect(order).toMatchObject({
+        status: 'OPEN',
+        accessGrantedAt: null,
+        payments: [
+          {
+            providerPaymentId: null,
+            status: 'PENDING',
+            confirmedAt: null,
+            dispatchExpiresAt: null,
+          },
+        ],
+        user: { accessExpiresAt: null },
+      });
+    },
+  );
+
+  it('rolls back the payment and order when updating access fails', async () => {
+    const account = await login();
+    const { body } = await startOrder(account.cookie).expect(200);
+    const orderId: string = body.data.id;
+    await prisma.user.update({
+      where: { id: account.id },
+      data: { email: `checkout-rollback-${randomUUID()}@example.com` },
+    });
+    const gatewayId = stubApprovedCharge();
+    const submissionId = randomUUID();
+    await prisma.$executeRaw`
+      ALTER TABLE "users" ADD CONSTRAINT "checkout_test_reject_access_grant"
+      CHECK ("accessExpiresAt" IS NULL OR "email" NOT LIKE 'checkout-rollback-%')
+      NOT VALID
+    `;
+    try {
+      await payOrder(orderId, account.cookie)
+        .set('Idempotency-Key', submissionId)
+        .send(cardPayment)
+        .expect(500);
+
+      const order = await prisma.order.findUniqueOrThrow({
+        where: { id: orderId },
+        include: {
+          payments: true,
+          user: { select: { accessExpiresAt: true } },
+        },
+      });
+      expect(order).toMatchObject({
+        status: 'OPEN',
+        accessGrantedAt: null,
+        payments: [
+          {
+            providerPaymentId: null,
+            status: 'PENDING',
+            confirmedAt: null,
+            dispatchExpiresAt: null,
+          },
+        ],
+        user: { accessExpiresAt: null },
+      });
+    } finally {
+      await prisma.$executeRaw`
+        ALTER TABLE "users" DROP CONSTRAINT "checkout_test_reject_access_grant"
+      `;
+    }
+
+    await payOrder(orderId, account.cookie)
+      .set('Idempotency-Key', submissionId)
+      .send(cardPayment)
+      .expect(201);
+    expect(await storedPayments(orderId)).toEqual([
+      expect.objectContaining({
+        providerPaymentId: gatewayId,
+        status: 'APPROVED',
+      }),
+    ]);
+  });
+
   it('reuses the in-flight attempt across concurrent submissions and after a timeout', async () => {
     const account = await login();
     const accessExpiresAt = new Date('2040-06-15T12:00:00.000Z');
@@ -634,6 +827,127 @@ describe('checkout orders (e2e)', () => {
     } finally {
       firstResult.resolve();
       await first;
+    }
+  });
+
+  it('confirms a verified charge after a replay replaces its send reservation', async () => {
+    const account = await login();
+    const opened = await startOrder(account.cookie).expect(200);
+    const id: string = opened.body.data.id;
+    const submissionId = randomUUID();
+    const providerPaymentId = stubApprovedCharge();
+    const results = app.get(PaymentResultService);
+    const record = results.record.bind(results);
+    const firstReady = deferred<string>();
+    const replayReady = deferred<string>();
+    const releaseFirst = deferred<void>();
+    const releaseReplay = deferred<void>();
+
+    const recording = vi
+      .spyOn(results, 'record')
+      .mockImplementationOnce(async (...args) => {
+        firstReady.resolve(args[1]);
+        await releaseFirst.promise;
+        return record(...args);
+      })
+      .mockImplementationOnce(async (...args) => {
+        replayReady.resolve(args[1]);
+        await releaseReplay.promise;
+        return record(...args);
+      });
+
+    const submit = () =>
+      payOrder(id, account.cookie)
+        .set('Idempotency-Key', submissionId)
+        .send(cardPayment)
+        .then((response) => response);
+
+    const first = submit();
+    let replay: ReturnType<typeof submit> | undefined;
+    try {
+      // Pause after verifying each gateway response and before recording it.
+      const attemptId = await Promise.race([
+        firstReady.promise,
+        first.then(({ status }) => {
+          throw new Error(
+            'First charge returned before recording. HTTP ' + status,
+          );
+        }),
+      ]);
+      const where = { id: attemptId };
+      const firstAttempt = await prisma.payment.findUniqueOrThrow({ where });
+      expect(firstAttempt.dispatchExpiresAt).toEqual(expect.any(Date));
+      await prisma.payment.update({
+        where,
+        data: { dispatchExpiresAt: new Date(0) },
+      });
+
+      replay = submit();
+      expect(
+        await Promise.race([
+          replayReady.promise,
+          replay.then(({ status }) => {
+            throw new Error('Replay returned before recording. HTTP ' + status);
+          }),
+        ]),
+      ).toBe(attemptId);
+      const replacedAttempt = await prisma.payment.findUniqueOrThrow({ where });
+      expect(replacedAttempt.dispatchExpiresAt?.getTime()).toBeGreaterThan(
+        firstAttempt.dispatchExpiresAt!.getTime(),
+      );
+      expect(
+        gateway.mock.calls
+          .filter(([, init]) => init?.method === 'POST')
+          .map(([, init]) =>
+            new Headers(init?.headers).get('X-Idempotency-Key'),
+          ),
+      ).toEqual([attemptId, attemptId]);
+
+      const expected = { data: { id: attemptId, status: 'APPROVED' } };
+      releaseFirst.resolve();
+      const firstResponse = await first;
+      expect(firstResponse.status).toBe(201);
+      expect(firstResponse.body).toEqual(expected);
+
+      const readOrder = () =>
+        prisma.order.findUniqueOrThrow({
+          where: { id },
+          include: {
+            payments: true,
+            user: { select: { accessExpiresAt: true } },
+          },
+        });
+      const order = await readOrder();
+      expect(order).toMatchObject({
+        status: 'PAID',
+        accessGrantedAt: expect.any(Date),
+        payments: [
+          {
+            id: attemptId,
+            providerPaymentId,
+            status: 'APPROVED',
+            confirmedAt: order.accessGrantedAt,
+            dispatchExpiresAt: null,
+          },
+        ],
+        user: {
+          accessExpiresAt: new Date(
+            order.accessGrantedAt!.getTime() + planDurationMs,
+          ),
+        },
+      });
+
+      releaseReplay.resolve();
+      expect(await replay).toMatchObject({ status: 201, body: expected });
+      expect(await readOrder()).toEqual(order);
+    } finally {
+      releaseFirst.resolve();
+      releaseReplay.resolve();
+      try {
+        await Promise.all([first, replay]);
+      } finally {
+        recording.mockRestore();
+      }
     }
   });
 

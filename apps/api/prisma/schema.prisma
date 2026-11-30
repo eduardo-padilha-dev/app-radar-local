@@ -86,6 +86,7 @@ enum PaymentProvider {
 enum PaymentStatus {
   PENDING
   REJECTED
+  APPROVED
 }
 
 model Payment {
