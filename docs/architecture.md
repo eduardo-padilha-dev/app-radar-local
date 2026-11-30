@@ -466,6 +466,7 @@ integral. Qualquer mudança de stack ou entidades exige atualização explícita
 | Confirmação e reenvio de e-mail | `AuthModule` (`apps/api/src/modules/auth/`) | Rotas públicas | `PrismaService` (`User`, `EmailVerification`), adaptador Resend | US02 |
 | Entrada e saída | `AuthModule` (`apps/api/src/modules/auth/`) | `@PublicRoute()`, com validação de origem | `PrismaService` (`User`, `AuthSession`) | US03 |
 | Consulta da sessão atual e de sessão própria | `AuthModule` (`apps/api/src/modules/auth/`) | `AuthSessionGuard` global. A consulta por ID exige propriedade no serviço | `PrismaService` (`User`, `AuthSession`) | US03 |
+| Gestão das próprias sessões | `AuthModule` (`apps/api/src/modules/auth/`) | `AuthSessionGuard` global. O serviço filtra pela conta autenticada e as mutações validam a origem web | `PrismaService` (`AuthSession`) | US11 |
 | Verificação de acesso administrativo | `AuthModule` (`apps/api/src/modules/auth/`) | `AuthSessionGuard` global com `@RequireRole(Role.ADMIN)` | `PrismaService` (`User`, `AuthSession`) | US03 |
 
 A confirmação grava `User.emailVerifiedAt` e `EmailVerification.usedAt` na
@@ -495,6 +496,14 @@ autenticada. Devolve apenas `id` e `expiresAt` de uma sessão ativa da própria
 conta. UUID malformado retorna HTTP 400. Sessões inexistentes, expiradas,
 revogadas ou de outra conta retornam o mesmo HTTP 404 para os dois papéis.
 
+Na US11, o guard fornece ao controller o ID da sessão autenticada. A listagem
+inclui o ID da conta, a validade, o estado de cada sessão e a indicação da
+sessão atual. A API usa a conta autenticada para delimitar as consultas e as
+alterações. Revogar outra sessão ativa e remover uma sessão encerrada são
+operações sobre os registros de `AuthSession` existentes. A revogação repetida
+preserva a data original e a remoção repetida recebe o mesmo 404 de uma sessão
+inexistente.
+
 `GET /admin/access` exige sessão válida e papel atual `ADMIN`. A API retorna
 HTTP 204 sem corpo para administrador, HTTP 403 para desenvolvedor com
 sessão válida e HTTP 401 quando a sessão é ausente ou inválida. Os três
@@ -505,6 +514,12 @@ No Vue, `/entrar` abre a sessão e o roteador consulta a API antes de mostrar
 encaminha ao login ao receber `401`. Quando a saída fica sem confirmação,
 a tela oculta o perfil e permite repetir o logout. A US09 integrará a
 operação interna de desativação à gestão administrativa.
+
+A gestão só exibe a lista quando a conta da resposta corresponde ao perfil
+confirmado. Se a resposta de uma revogação ou remoção se perder, o usuário pode
+consultar a lista novamente. Quando uma dessas ações recebe HTTP 401, a página
+revalida a sessão atual e encaminha ao login se essa verificação confirmar que
+ela é inválida. Isso preserva um novo login válido feito em outra aba.
 
 ## 📅 7. Histórico
 
