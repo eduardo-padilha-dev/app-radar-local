@@ -1,4 +1,5 @@
 import type { INestApplication } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import { randomUUID } from 'node:crypto';
@@ -11,15 +12,36 @@ import { SESSION_COOKIE } from '../src/modules/auth/auth-session.guard.js';
 import { PasswordHasher } from '../src/modules/auth/password-hasher.js';
 import { requireTestDatabaseUrl } from './setup-database.js';
 
-vi.hoisted(() => {
+const { accessToken, publicKey } = vi.hoisted(() => {
   process.env.RESEND_API_KEY = 'test-key';
   process.env.EMAIL_FROM = 'Radar Local <hello@example.com>';
   process.env.WEB_URL = 'https://web.example';
   process.env.CORS_ORIGIN = 'https://web.example';
+  const accessToken = 'TEST-checkout-access-token';
+  const publicKey = 'TEST-checkout-public-key';
+  process.env.PAGAMENTO_ACCESS_TOKEN = accessToken;
+  process.env.PAGAMENTO_PUBLIC_KEY = publicKey;
+  return { accessToken, publicKey };
 });
 
 const origin = 'https://web.example';
 const password = 'checkout test password';
+
+const cardPayment = {
+  token: 'checkout-test-card-token',
+  paymentMethodId: 'visa',
+  identification: { type: 'CPF', number: '12345678909' },
+};
+
+type StoredPayment = {
+  id: string;
+  orderId: string;
+  provider: string;
+  providerPaymentId: string | null;
+  amount: string;
+  currency: string;
+  status: string;
+};
 
 type StoredOrder = {
   id: string;
@@ -34,6 +56,15 @@ describe('checkout orders (e2e)', () => {
   let prisma: PrismaService;
   let passwordHash: string;
   const userIds: string[] = [];
+  const gateway = vi.fn<typeof fetch>();
+
+  beforeEach(() => {
+    gateway.mockReset();
+    gateway.mockRejectedValue(new Error('Unexpected gateway call'));
+    vi.stubGlobal('fetch', gateway);
+  });
+
+  afterEach(() => vi.unstubAllGlobals());
 
   beforeAll(async () => {
     requireTestDatabaseUrl(process.env.DATABASE_URL);
@@ -50,6 +81,9 @@ describe('checkout orders (e2e)', () => {
   afterAll(async () => {
     try {
       requireTestDatabaseUrl(process.env.DATABASE_URL);
+      await prisma?.payment.deleteMany({
+        where: { order: { userId: { in: userIds } } },
+      });
       await prisma?.order.deleteMany({ where: { userId: { in: userIds } } });
       await prisma?.user.deleteMany({ where: { id: { in: userIds } } });
     } finally {
@@ -258,5 +292,180 @@ describe('checkout orders (e2e)', () => {
       select: { accessExpiresAt: true },
     });
     expect(owner.accessExpiresAt).toEqual(accessExpiresAt);
+  });
+
+  function payOrder(id: string, cookie?: string, requestOrigin = origin) {
+    const query = request(app.getHttpServer())
+      .post(`/checkout/orders/${id}/payments`)
+      .set('Origin', requestOrigin);
+    return cookie ? query.set('Cookie', cookie) : query;
+  }
+
+  function storedPayments(orderId: string) {
+    return prisma.$queryRaw<StoredPayment[]>`
+      SELECT "id", "orderId", "provider"::text, "providerPaymentId",
+        "amount"::text, "currency", "status"::text
+      FROM "payments" WHERE "orderId" = ${orderId}::uuid
+    `;
+  }
+
+  it('publishes the sandbox public key and payer email to the authenticated developer', async () => {
+    const account = await login();
+    const admin = await login('ADMIN');
+
+    await request(app.getHttpServer())
+      .get('/checkout/configuration')
+      .set('Cookie', account.cookie)
+      .expect('Cache-Control', 'no-store')
+      .expect(200, { data: { publicKey, payer: { email: account.email } } });
+    await request(app.getHttpServer())
+      .get('/checkout/configuration')
+      .expect(401);
+    await request(app.getHttpServer())
+      .get('/checkout/configuration')
+      .set('Cookie', admin.cookie)
+      .expect(403);
+    expect(gateway).not.toHaveBeenCalled();
+  });
+
+  it('records an attempt before charging the stored amount in one installment', async () => {
+    const account = await login();
+    const opened = await startOrder(account.cookie).expect(200);
+    const id: string = opened.body.data.id;
+    await prisma.order.update({ where: { id }, data: { amount: '11.47' } });
+    const providerPaymentId = '927160513';
+    let attempt: StoredPayment | undefined;
+
+    gateway.mockImplementationOnce(async (url, init) => {
+      expect(url).toBe('https://api.mercadopago.com/v1/payments');
+      const payments = await storedPayments(id);
+      expect(payments).toHaveLength(1);
+      [attempt] = payments;
+      expect(attempt).toStrictEqual({
+        id: expect.any(String),
+        orderId: id,
+        provider: 'MERCADO_PAGO',
+        providerPaymentId: null,
+        amount: '11.47',
+        currency: 'BRL',
+        status: 'PENDING',
+      });
+      expect(init?.method).toBe('POST');
+      const headers = new Headers(init?.headers);
+      expect(headers.get('Authorization')).toBe(`Bearer ${accessToken}`);
+      expect(headers.get('Content-Type')).toBe('application/json');
+      expect(headers.get('X-Idempotency-Key')).toBe(attempt.id);
+      expect(await new Response(init?.body).json()).toStrictEqual({
+        token: cardPayment.token,
+        payment_method_id: cardPayment.paymentMethodId,
+        installments: 1,
+        transaction_amount: 11.47,
+        external_reference: id,
+        metadata: { payment_id: attempt.id },
+        payer: {
+          email: account.email,
+          identification: cardPayment.identification,
+        },
+      });
+
+      return Response.json({
+        id: Number(providerPaymentId),
+        status: 'in_process',
+      });
+    });
+
+    const response = await payOrder(id, account.cookie)
+      .send(cardPayment)
+      .expect(201);
+
+    expect(gateway).toHaveBeenCalledTimes(1);
+    expect(await storedPayments(id)).toStrictEqual([
+      { ...attempt, providerPaymentId },
+    ]);
+    expect(response.body).toStrictEqual({
+      data: { id: attempt?.id, status: 'PENDING' },
+    });
+    await getOrder(id, account.cookie).expect(200, {
+      data: { ...opened.body.data, amount: '11.47', accessExpiresAt: null },
+    });
+  });
+
+  it('rejects a client amount or a non-card payment before calling the gateway', async () => {
+    const account = await login();
+    const opened = await startOrder(account.cookie).expect(200);
+    const id: string = opened.body.data.id;
+
+    await payOrder(id, account.cookie)
+      .send({ ...cardPayment, transaction_amount: 0.01 })
+      .expect(400);
+    await payOrder(id, account.cookie)
+      .send({ ...cardPayment, paymentMethodId: 'pix' })
+      .expect(400);
+    expect(gateway).not.toHaveBeenCalled();
+    expect(await storedPayments(id)).toEqual([]);
+  });
+
+  it('requires an authorized developer session and web origin to submit a payment', async () => {
+    const account = await login();
+    const admin = await login('ADMIN');
+    const opened = await startOrder(account.cookie).expect(200);
+    const id: string = opened.body.data.id;
+
+    await payOrder(id).send(cardPayment).expect(401);
+    await payOrder(id, admin.cookie).send(cardPayment).expect(403);
+    await payOrder(id, account.cookie, 'https://other.example')
+      .send(cardPayment)
+      .expect(403);
+    expect(gateway).not.toHaveBeenCalled();
+    expect(await storedPayments(id)).toEqual([]);
+  });
+
+  it('hides another developer’s order and rejects payment on a paid order', async () => {
+    const account = await login();
+    const other = await login();
+    const opened = await startOrder(account.cookie).expect(200);
+    const id: string = opened.body.data.id;
+
+    const missing = await payOrder(randomUUID(), other.cookie)
+      .send(cardPayment)
+      .expect(404);
+    await payOrder(id, other.cookie)
+      .send(cardPayment)
+      .expect(404, missing.body);
+    expect(missing.body).not.toHaveProperty('data');
+
+    await prisma.order.update({ where: { id }, data: { status: 'PAID' } });
+    await payOrder(id, account.cookie).send(cardPayment).expect(409);
+    expect(gateway).not.toHaveBeenCalled();
+    expect(await storedPayments(id)).toEqual([]);
+  });
+
+  it('keeps checkout disabled without a complete pair of test credentials', async () => {
+    const account = await login();
+    const opened = await startOrder(account.cookie).expect(200);
+    const id: string = opened.body.data.id;
+    const config = app.get(ConfigService);
+
+    try {
+      for (const [name, value] of [
+        ['PAGAMENTO_ACCESS_TOKEN', 'APP_USR-checkout'],
+        ['PAGAMENTO_PUBLIC_KEY', ''],
+        ['PAGAMENTO_PUBLIC_KEY', 'TEST-checkout-public-key\n'],
+      ]) {
+        config.set(name, value);
+        await request(app.getHttpServer())
+          .get('/checkout/configuration')
+          .set('Cookie', account.cookie)
+          .expect(503);
+        await payOrder(id, account.cookie).send(cardPayment).expect(503);
+        config.set('PAGAMENTO_ACCESS_TOKEN', accessToken);
+        config.set('PAGAMENTO_PUBLIC_KEY', publicKey);
+      }
+    } finally {
+      config.set('PAGAMENTO_ACCESS_TOKEN', accessToken);
+      config.set('PAGAMENTO_PUBLIC_KEY', publicKey);
+    }
+    expect(gateway).not.toHaveBeenCalled();
+    expect(await storedPayments(id)).toEqual([]);
   });
 });

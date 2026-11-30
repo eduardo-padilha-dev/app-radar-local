@@ -1,4 +1,5 @@
 import {
+  Body,
   Controller,
   ForbiddenException,
   Get,
@@ -12,14 +13,18 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
+  ApiBadGatewayResponse,
   ApiBadRequestResponse,
+  ApiConflictResponse,
   ApiCookieAuth,
+  ApiCreatedResponse,
   ApiExtraModels,
   ApiForbiddenResponse,
   ApiNotFoundResponse,
   ApiOkResponse,
   ApiOperation,
   ApiParam,
+  ApiServiceUnavailableResponse,
   ApiTags,
   ApiUnauthorizedResponse,
   getSchemaPath,
@@ -34,6 +39,11 @@ import {
   CheckoutOrder,
   CheckoutOrderDetails,
 } from './dto/checkout-order.dto.js';
+import {
+  CheckoutConfiguration,
+  CheckoutPayment,
+  SubmitCheckoutPayment,
+} from './dto/checkout-payment.dto.js';
 
 @ApiTags('checkout')
 @Controller('checkout')
@@ -61,9 +71,7 @@ export class CheckoutController {
   @ApiUnauthorizedResponse({ description: 'Sessão ausente ou inválida.' })
   @ApiForbiddenResponse({ description: 'Papel ou origem não autorizados.' })
   startOrder(@Req() req: AuthenticatedRequest): Promise<CheckoutOrder> {
-    const origin = new URL(this.config.getOrThrow<string>('CORS_ORIGIN'));
-    if (req.headers.origin !== origin.origin) throw new ForbiddenException();
-
+    this.assertWebOrigin(req);
     return this.checkout.startOrder(req.authenticatedUser.id);
   }
 
@@ -91,5 +99,66 @@ export class CheckoutController {
     @Req() req: AuthenticatedRequest,
   ): Promise<CheckoutOrderDetails> {
     return this.checkout.getOwnedOrder(id, req.authenticatedUser.id);
+  }
+
+  @Get('configuration')
+  @RequireRole(Role.DEVELOPER)
+  @ApiCookieAuth()
+  @ApiOperation({ summary: 'Obtém a chave pública e o e-mail do pagador' })
+  @ApiExtraModels(CheckoutConfiguration)
+  @ApiOkResponse({
+    schema: {
+      type: 'object',
+      required: ['data'],
+      properties: {
+        data: { $ref: getSchemaPath(CheckoutConfiguration) },
+      },
+    },
+  })
+  @ApiUnauthorizedResponse({ description: 'Sessão ausente ou inválida.' })
+  @ApiForbiddenResponse({ description: 'Papel não autorizado.' })
+  @ApiServiceUnavailableResponse({ description: 'Checkout indisponível.' })
+  configuration(
+    @Req() req: AuthenticatedRequest,
+  ): Promise<CheckoutConfiguration> {
+    return this.checkout.getConfiguration(req.authenticatedUser.id);
+  }
+
+  @Post('orders/:id/payments')
+  @RequireRole(Role.DEVELOPER)
+  @ApiCookieAuth()
+  @ApiOperation({ summary: 'Registra e envia uma tentativa de pagamento' })
+  @ApiParam({ name: 'id', schema: { type: 'string', format: 'uuid' } })
+  @ApiExtraModels(CheckoutPayment)
+  @ApiCreatedResponse({
+    schema: {
+      type: 'object',
+      required: ['data'],
+      properties: {
+        data: { $ref: getSchemaPath(CheckoutPayment) },
+      },
+    },
+  })
+  @ApiBadRequestResponse({
+    description: 'UUID de pedido ou dados de pagamento inválidos.',
+  })
+  @ApiUnauthorizedResponse({ description: 'Sessão ausente ou inválida.' })
+  @ApiForbiddenResponse({ description: 'Papel ou origem não autorizados.' })
+  @ApiNotFoundResponse({ description: 'Pedido não encontrado.' })
+  @ApiConflictResponse({ description: 'Pedido não aceita pagamento.' })
+  @ApiBadGatewayResponse({ description: 'Resposta de pagamento indisponível.' })
+  @ApiServiceUnavailableResponse({ description: 'Checkout indisponível.' })
+  payOrder(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Req() req: AuthenticatedRequest,
+    @Body() input: SubmitCheckoutPayment,
+  ): Promise<CheckoutPayment> {
+    this.assertWebOrigin(req);
+    return this.checkout.submitPayment(id, req.authenticatedUser.id, input);
+  }
+
+  private assertWebOrigin(req: AuthenticatedRequest): void {
+    const origin = new URL(this.config.getOrThrow<string>('CORS_ORIGIN'));
+    if (req.headers.origin !== origin.origin) throw new ForbiddenException();
   }
 }

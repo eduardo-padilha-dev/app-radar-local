@@ -21,7 +21,7 @@
   - Teste primeiro: consultar o pedido com a sessão do dono, exigir `401` sem sessão ou com sessão expirada e recusar outra conta sem revelar o pedido. Fazer novo login do dono e recuperar o mesmo ID e a validade registrada. O RED é a ausência da consulta privada.
   - Arquivos previstos: `apps/api/src/modules/payments/`, `apps/api/test/checkout.e2e-spec.ts`.
 
-- [ ] **Tarefa 3 — Enviar a cobrança ao gateway**
+- [x] **Tarefa 3 — Enviar a cobrança ao gateway**
   - Cobre: CA1, valor da cobrança, CA2, autorização para cobrar, e CA3, cobrança e chave pública na API.
   - Teste primeiro: com um dublê do gateway, verificar que a tentativa já existe antes da chamada e que a requisição usa valor do pedido, e-mail da conta, uma parcela, referência do pedido e chave da tentativa. Conferir a persistência do ID externo e o retorno da chave pública pela API. Enviar campo de valor indevido, usar sessão ausente e usar outra conta. Cada caso deve terminar sem chamada ao gateway. O RED é a ausência das rotas, do adaptador e do registro de pagamento.
   - Arquivos previstos: `apps/api/prisma/schema.prisma`, `apps/api/prisma/migrations/`, `apps/api/src/modules/payments/`, `apps/api/src/integrations/mercado-pago/`, `apps/api/src/config/environment.ts`, `apps/api/test/checkout.e2e-spec.ts`.
