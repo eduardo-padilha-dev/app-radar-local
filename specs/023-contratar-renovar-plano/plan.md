@@ -44,7 +44,7 @@
 - [ ] **Tarefa 7 — Apresentar o checkout e a situação do pedido**
   - Cobre: CA3, Card Payment Brick, CA4 e CA5, experiência de reenvio e retentativa, CA6, retomada visual, e CA8, estado pago e validade na tela.
   - Teste primeiro: com dublês do Brick e da API, abrir o checkout pela área privada, inicializar o Brick com a chave pública e conferir o envio sem valor nem dados brutos do cartão. Verificar bloqueio de clique duplo, retomada do mesmo pedido após recarregar ou entrar novamente, estado em análise sem nova tentativa, recusa com nova tentativa e aprovação com validade exibida. O RED é a ausência do checkout na área autenticada.
-  - Arquivos previstos: `apps/web/src/features/payments/`, `apps/web/src/features/auth/PrivateAreaPage.vue`, `apps/web/src/app/router/index.ts`.
+  - Arquivos previstos: `apps/web/src/features/payments/`, `apps/web/src/features/auth/PrivateAreaPage.vue`, `apps/web/src/app/router/index.ts`, `apps/web/src/shared/http/client.ts`, `apps/web/src/shared/http/client.spec.ts`.
 
 - [ ] **Tarefa 8 — Validar a entrega em sandbox e no CI**
   - Cobre: CA10.
