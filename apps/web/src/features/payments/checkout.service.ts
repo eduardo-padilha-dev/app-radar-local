@@ -42,6 +42,10 @@ export function getCheckoutOrder(id: string): Promise<CheckoutOrderDetails> {
   return get("/checkout/orders/" + encodeURIComponent(id), credentials);
 }
 
+export function getLatestCheckoutOrder(): Promise<CheckoutOrderDetails | null> {
+  return get("/checkout/orders/latest", credentials);
+}
+
 export function getCheckoutConfiguration(): Promise<CheckoutConfiguration> {
   return get("/checkout/configuration", credentials);
 }

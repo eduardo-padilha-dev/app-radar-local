@@ -76,11 +76,25 @@ export class CheckoutService {
     id: string,
     userId: string,
   ): Promise<CheckoutOrderDetails> {
+    const order = await this.findOwnedOrder(userId, id);
+    if (!order) throw new NotFoundException();
+    return order;
+  }
+
+  getLatestOwnedOrder(userId: string): Promise<CheckoutOrderDetails | null> {
+    return this.findOwnedOrder(userId);
+  }
+
+  private async findOwnedOrder(
+    userId: string,
+    id?: string,
+  ): Promise<CheckoutOrderDetails | null> {
     // Read the order, attempt and expiry from the same database snapshot.
     const [order, [clock]] = await this.prisma.$transaction(
       [
-        this.prisma.order.findUnique({
-          where: { id, userId },
+        this.prisma.order.findFirst({
+          where: id === undefined ? { userId } : { id, userId },
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
           include: {
             user: { select: { accessExpiresAt: true } },
             payments: {
@@ -100,7 +114,7 @@ export class CheckoutService {
       ],
       { isolationLevel: 'RepeatableRead' },
     );
-    if (!order) throw new NotFoundException();
+    if (!order) return null;
 
     const payment = order.payments[0];
     const details: CheckoutOrderDetails = {

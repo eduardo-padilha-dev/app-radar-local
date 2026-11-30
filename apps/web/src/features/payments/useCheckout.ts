@@ -1,10 +1,11 @@
 import { computed, onMounted, onScopeDispose, ref, shallowRef } from "vue";
 import { useRouter } from "vue-router";
-import { HttpError } from "../../shared/http/client";
+import { HttpError, HttpTransportError } from "../../shared/http/client";
 import { getSession } from "../auth/session.service";
 import {
   getCheckoutConfiguration,
   getCheckoutOrder,
+  getLatestCheckoutOrder,
   startCheckoutOrder,
   submitCheckoutPayment,
   type CheckoutOrderDetails,
@@ -18,6 +19,7 @@ interface SubmissionMetadata {
 
 type PaymentFailure = "unconfirmed" | "invalid" | "unavailable" | "storage-unavailable";
 type OrderFailure = "unavailable" | "after-confirmed-decline";
+type LoadIntent = "initialize" | "consult" | "start";
 type StorageArea = "localStorage" | "sessionStorage";
 
 export function useCheckout(accountId: string, resumeOnly: boolean) {
@@ -67,9 +69,15 @@ export function useCheckout(accountId: string, resumeOnly: boolean) {
     return active && router.currentRoute.value.name === "checkout";
   }
 
-  function saveOrder(id: string | undefined) {
+  function selectOrder(id: string) {
+    if (id !== orderId) {
+      order.value = undefined;
+      submission.value = readSavedSubmission(id);
+      replay.value = undefined;
+      paymentFailure.value = submission.value ? "unconfirmed" : undefined;
+      retryingDecline.value = false;
+    }
     orderId = id;
-    writeStorage(storageKey, id);
   }
 
   function submissionKey(id: string) {
@@ -128,7 +136,10 @@ export function useCheckout(accountId: string, resumeOnly: boolean) {
 
   async function refreshOrder(id: string) {
     const current = await getCheckoutOrder(id);
-    if (!isActive()) return;
+    if (isActive()) applyOrderDetails(current);
+  }
+
+  function applyOrderDetails(current: CheckoutOrderDetails) {
     if (current.latestPayment?.id !== order.value?.latestPayment?.id) {
       retryingDecline.value = false;
     }
@@ -139,7 +150,7 @@ export function useCheckout(accountId: string, resumeOnly: boolean) {
       replay.value = undefined;
       const metadata = { id: pending.id };
       submission.value = metadata;
-      persistSubmission(id, metadata);
+      persistSubmission(current.id, metadata);
       paymentFailure.value = "unconfirmed";
     } else if (
       current.status === "PAID" ||
@@ -151,34 +162,63 @@ export function useCheckout(accountId: string, resumeOnly: boolean) {
     }
   }
 
-  async function loadOrder(startNew: boolean) {
+  async function loadOrder(intent: LoadIntent) {
     if (!isActive() || busy.value) return;
     loading.value = true;
     orderFailure.value = undefined;
     try {
-      if (startNew) {
-        if (!await verifyAccount()) return;
-        const started = await startCheckoutOrder();
-        if (!isActive() || !await verifyAccount()) return;
-        if (started.id !== orderId) {
-          order.value = undefined;
-          submission.value = readSavedSubmission(started.id);
-          replay.value = undefined;
-          paymentFailure.value = submission.value ? "unconfirmed" : undefined;
-          retryingDecline.value = false;
+      if (intent !== "start") {
+        let savedOrder: CheckoutOrderDetails | undefined;
+        if (orderId) {
+          try {
+            savedOrder = await getCheckoutOrder(orderId);
+            if (!isActive()) return;
+            if (savedOrder.status === "OPEN") {
+              applyOrderDetails(savedOrder);
+              return;
+            }
+          } catch (error) {
+            if (!(error instanceof HttpError) || error.statusCode !== 404) throw error;
+            if (!isActive()) return;
+            order.value = undefined;
+            clearSubmission();
+            if (readStorage(storageKey) === orderId) writeStorage(storageKey, undefined);
+            orderId = undefined;
+          }
         }
-        saveOrder(started.id);
+
+        // A paid order saved in this browser may precede a later renewal.
+        const storedOrderId = readStorage(storageKey);
+        let latest: CheckoutOrderDetails | null;
+        try {
+          latest = await getLatestCheckoutOrder();
+        } catch (error) {
+          const temporaryFailure = error instanceof HttpTransportError ||
+            (error instanceof HttpError && error.statusCode >= 500);
+          if (savedOrder && temporaryFailure && isActive() && await verifyAccount()) {
+            applyOrderDetails(savedOrder);
+          }
+          throw error;
+        }
+        if (!isActive() || !await verifyAccount()) return;
+        const current = latest ?? savedOrder;
+        if (current) {
+          selectOrder(current.id);
+          if (readStorage(storageKey) === storedOrderId) writeStorage(storageKey, current.id);
+          applyOrderDetails(current);
+          return;
+        }
+        if (intent === "consult" || resumeOnly) return;
       }
-      if (orderId) await refreshOrder(orderId);
+
+      if (!await verifyAccount()) return;
+      const started = await startCheckoutOrder();
+      if (!isActive() || !await verifyAccount()) return;
+      selectOrder(started.id);
+      writeStorage(storageKey, started.id);
+      await refreshOrder(started.id);
     } catch (error) {
-      if (!isActive() || await handleUnauthorized(error)) return;
-      if (error instanceof HttpError && error.statusCode === 404 && !startNew) {
-        order.value = undefined;
-        clearSubmission();
-        saveOrder(undefined);
-      } else {
-        orderFailure.value = "unavailable";
-      }
+      if (isActive() && !await handleUnauthorized(error)) orderFailure.value = "unavailable";
     } finally {
       loading.value = false;
     }
@@ -196,7 +236,7 @@ export function useCheckout(accountId: string, resumeOnly: boolean) {
     } finally {
       checkingSession.value = false;
     }
-    if (orderId) await loadOrder(false);
+    if (orderId) await loadOrder("consult");
   }
 
   async function configuration() {
@@ -307,7 +347,7 @@ export function useCheckout(accountId: string, resumeOnly: boolean) {
   }
 
   onMounted(() => {
-    void loadOrder(!orderId && !resumeOnly);
+    void loadOrder("initialize");
     window.addEventListener("focus", checkSession);
   });
   onScopeDispose(() => {
@@ -319,9 +359,9 @@ export function useCheckout(accountId: string, resumeOnly: boolean) {
   return {
     order, busy, loading, sending, orderFailure, paymentFailure, showForm, canResend,
     sessionUnavailable, canRecover, canRetryDecline, checkSession, configuration, submitPayment,
-    resendPayment, retryDeclinedPayment, startOrder: () => loadOrder(true),
-    consultOrder: () => loadOrder(false),
-    retryLoading: () => loadOrder(!orderId),
+    resendPayment, retryDeclinedPayment, startOrder: () => loadOrder("start"),
+    consultOrder: () => loadOrder("consult"),
+    retryLoading: () => loadOrder("initialize"),
   };
 }
 

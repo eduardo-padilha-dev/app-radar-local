@@ -10,6 +10,7 @@ const profile = { id: "user-1", name: "Ana", role: "DEVELOPER" };
 const orderPath = "/checkout/orders";
 const checkoutPath = "/area-privada/checkout";
 const order = { id: "order-1", amount: "9.90", currency: "BRL", status: "OPEN" } as const;
+const renewalId = "order-2";
 const expiry = "2030-05-27T15:00:00.000Z";
 const previousExpiry = "2030-04-27T15:00:00.000Z";
 const approved = { id: "payment-1", status: "APPROVED" } as const;
@@ -53,6 +54,7 @@ let signedIn = true;
 let account = profile;
 let details: CheckoutOrderDetails;
 let orderDetailsUnavailable = false;
+let orderExists = false;
 const submitPayment = vi.fn<(init?: RequestInit) => Promise<Response>>();
 const fetchApi = vi.fn<typeof fetch>();
 
@@ -68,7 +70,7 @@ function button(label: string) {
 
 function ordersRequested(method: string, suffix = "") {
   return fetchApi.mock.calls.filter(([input, init]) => {
-    return String(input).endsWith(orderPath + suffix) && init?.method === method;
+    return String(input).split("?")[0]?.endsWith(orderPath + suffix) && init?.method === method;
   });
 }
 
@@ -113,6 +115,7 @@ beforeEach(async () => {
   account = profile;
   signedIn = true;
   orderDetailsUnavailable = false;
+  orderExists = false;
   details = { ...order, accessExpiresAt: previousExpiry, latestPayment: null };
   vi.stubGlobal("MercadoPago", class {
     constructor(key: string, options: unknown) { initBrick(key, options); }
@@ -128,12 +131,22 @@ beforeEach(async () => {
       return response(account);
     }
     if (path.endsWith("/checkout/configuration")) return response(config);
-    if (path.endsWith(orderPath + "/" + order.id + "/payments")) return submitPayment(init);
-    if (path.endsWith(orderPath + "/" + order.id)) {
+    if (path.endsWith(orderPath + "/" + details.id + "/payments")) return submitPayment(init);
+    if (path.endsWith(orderPath + "/" + details.id)) {
       if (orderDetailsUnavailable) return response(null, 503);
       return response(details, signedIn ? 200 : 401);
     }
-    if (path.endsWith(orderPath)) return response(order);
+    if (path.endsWith(orderPath + "/latest")) {
+      if (orderDetailsUnavailable) return response(null, 503);
+      return response(orderExists && account.id === profile.id ? details : null, signedIn ? 200 : 401);
+    }
+    if (path.endsWith(orderPath)) {
+      orderExists = true;
+      if (details.status === "PAID") {
+        details = { ...order, id: renewalId, accessExpiresAt: details.accessExpiresAt, latestPayment: null };
+      }
+      return response({ ...order, id: details.id });
+    }
     throw new Error("Unexpected request " + path);
   });
   vi.stubGlobal("fetch", fetchApi);
@@ -637,6 +650,7 @@ it("resumes the same order on reload and after sign-in, including payment confir
   expect(ordersRequested("POST")).toHaveLength(1);
   expect(ordersRequested("GET", "/" + order.id)).toHaveLength(3);
   expect(createBrick).toHaveBeenCalledTimes(1);
+  expect(ordersRequested("GET", "/latest")).toHaveLength(2);
 
   await router.push("/entrar?checkout=retomar");
   account = { ...profile, id: "other-account" };
@@ -645,4 +659,248 @@ it("resumes the same order on reload and after sign-in, including payment confir
   expect(button("Iniciar checkout").exists()).toBe(true);
   expect(ordersRequested("POST")).toHaveLength(1);
   expect(ordersRequested("GET", "/" + order.id)).toHaveLength(3);
+});
+
+it.each([
+  { returnPath: "sign-in", expiredSession: true },
+  { returnPath: "the private area", expiredSession: false },
+])("recovers the approval after reopening the tab from $returnPath without local order storage", async ({ expiredSession }) => {
+  const orderKey = "radar.checkout.order." + profile.id;
+  const originalSetItem = Storage.prototype.setItem;
+  vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key, value) {
+    if (this === window.localStorage) throw new DOMException("Storage is full", "QuotaExceededError");
+    originalSetItem.call(this, key, value);
+  });
+  await openCheckout();
+  expect(window.localStorage.getItem(orderKey)).toBeNull();
+
+  submitPayment.mockImplementationOnce(async (init) => {
+    details = {
+      ...details,
+      latestPayment: pending,
+      pendingSubmission: { id: new Headers(init?.headers).get("Idempotency-Key"), state: "AT_GATEWAY" },
+    };
+    return response(pending, 201);
+  });
+  await callbacks.onSubmit(card);
+  await flushPromises();
+  expect(page!.text()).toContain("Pagamento em análise");
+
+  page?.unmount();
+  window.sessionStorage.clear();
+  await router.push("/entrar");
+  details = { ...order, status: "PAID", latestPayment: approved, accessExpiresAt: expiry };
+  signedIn = !expiredSession;
+  page = mount(App, { attachTo: document.body, global: { plugins: [router] } });
+
+  if (expiredSession) {
+    await router.push(checkoutPath);
+    await flushPromises();
+    await signIn();
+  } else {
+    await openCheckout();
+  }
+
+  expect(page!.text()).toContain("Pedido pago");
+  expect(page!.get("time").attributes("datetime")).toBe(expiry);
+  expect(ordersRequested("POST")).toHaveLength(1);
+  expect(ordersRequested("GET", "/latest").at(-1)?.[1]?.credentials).toBe("include");
+  expect(submitPayment).toHaveBeenCalledTimes(1);
+
+  await button("Fazer nova renovação").trigger("click");
+  await flushPromises();
+
+  expect(ordersRequested("POST")).toHaveLength(2);
+  expect(ordersRequested("GET", "/" + renewalId)).toHaveLength(1);
+  expect(createBrick).toHaveBeenCalledTimes(2);
+  expect(submitPayment).toHaveBeenCalledTimes(1);
+});
+
+it("recovers the paid renewal when local storage still points to the previous paid order", async () => {
+  const orderKey = "radar.checkout.order." + profile.id;
+  const previousOrder = {
+    ...order,
+    status: "PAID",
+    latestPayment: approved,
+    accessExpiresAt: previousExpiry,
+  } as const;
+  details = previousOrder;
+  orderExists = true;
+  window.localStorage.setItem(orderKey, order.id);
+  const fetchCheckout = fetchApi.getMockImplementation()!;
+  fetchApi.mockImplementation((input, init) => {
+    if (String(input).endsWith(orderPath + "/" + order.id)) {
+      return Promise.resolve(response({ ...previousOrder, accessExpiresAt: details.accessExpiresAt }, signedIn ? 200 : 401));
+    }
+    return fetchCheckout(input, init);
+  });
+  const originalSetItem = Storage.prototype.setItem;
+  const originalRemoveItem = Storage.prototype.removeItem;
+  const setItem = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key, value) {
+    if (this === window.localStorage && key === orderKey) {
+      throw new DOMException("Storage is full", "QuotaExceededError");
+    }
+    originalSetItem.call(this, key, value);
+  });
+  vi.spyOn(Storage.prototype, "removeItem").mockImplementation(function (this: Storage, key) {
+    if (this === window.localStorage && key === orderKey) {
+      throw new DOMException("Storage is unavailable", "SecurityError");
+    }
+    originalRemoveItem.call(this, key);
+  });
+
+  await openCheckout();
+  expect(page!.get("time").attributes("datetime")).toBe(previousExpiry);
+  await button("Fazer nova renovação").trigger("click");
+  await flushPromises();
+  expect(window.localStorage.getItem(orderKey)).toBe(order.id);
+  expect(ordersRequested("POST")).toHaveLength(1);
+
+  const renewalPayment = { id: "payment-2", status: "PENDING" } as const;
+  submitPayment.mockImplementationOnce(async (init) => {
+    details = {
+      ...details,
+      latestPayment: renewalPayment,
+      pendingSubmission: { id: new Headers(init?.headers).get("Idempotency-Key"), state: "AT_GATEWAY" },
+    };
+    return response(renewalPayment, 201);
+  });
+  await callbacks.onSubmit(card);
+  await flushPromises();
+  expect(page!.text()).toContain("Pagamento em análise");
+  expect(ordersRequested("POST", "/" + renewalId + "/payments")).toHaveLength(1);
+
+  page?.unmount();
+  window.sessionStorage.clear();
+  setItem.mockClear();
+  await router.push("/entrar");
+  details = {
+    ...order,
+    id: renewalId,
+    status: "PAID",
+    latestPayment: { ...renewalPayment, status: "APPROVED" },
+    accessExpiresAt: expiry,
+  };
+  page = mount(App, { attachTo: document.body, global: { plugins: [router] } });
+  await openCheckout();
+
+  expect(page!.text()).toContain("Pedido pago");
+  expect(page!.get("time").attributes("datetime")).toBe(expiry);
+  expect(setItem).toHaveBeenCalledWith(orderKey, renewalId);
+  expect(ordersRequested("POST")).toHaveLength(1);
+  expect(ordersRequested("POST", "/" + renewalId + "/payments")).toHaveLength(1);
+  expect(createBrick).toHaveBeenCalledTimes(1);
+});
+
+it("preserves a newer shared order pointer while confirming the previous paid order", async () => {
+  const orderKey = "radar.checkout.order." + profile.id;
+  const previousOrder = {
+    ...order,
+    status: "PAID",
+    latestPayment: approved,
+    accessExpiresAt: previousExpiry,
+  } as const;
+  details = previousOrder;
+  orderExists = true;
+  window.localStorage.setItem(orderKey, order.id);
+  let finish!: (result: Response) => void;
+  const fetchCheckout = fetchApi.getMockImplementation()!;
+  fetchApi.mockImplementation((input, init) => {
+    if (String(input).endsWith(orderPath + "/latest")) {
+      return new Promise((resolve) => { finish = resolve; });
+    }
+    return fetchCheckout(input, init);
+  });
+
+  await openCheckout();
+  expect(ordersRequested("GET", "/latest")).toHaveLength(1);
+
+  // Another tab starts the next renewal while the first tab's response is in flight.
+  window.localStorage.setItem(orderKey, renewalId);
+  finish(response(previousOrder));
+  await flushPromises();
+
+  expect(window.localStorage.getItem(orderKey)).toBe(renewalId);
+  expect(page!.text()).toContain("Pedido pago");
+  expect(ordersRequested("POST")).toHaveLength(0);
+});
+
+it.each(["503", "network"])("keeps the last paid confirmation when the latest lookup fails with %s", async (failure) => {
+  const orderKey = "radar.checkout.order." + profile.id;
+  details = { ...order, status: "PAID", latestPayment: approved, accessExpiresAt: previousExpiry };
+  orderExists = true;
+  window.localStorage.setItem(orderKey, order.id);
+  let latestUnavailable = true;
+  const fetchCheckout = fetchApi.getMockImplementation()!;
+  fetchApi.mockImplementation(async (input, init) => {
+    if (latestUnavailable && String(input).endsWith(orderPath + "/latest")) {
+      if (failure === "network") throw new TypeError("Network unavailable");
+      return response(null, 503);
+    }
+    return fetchCheckout(input, init);
+  });
+
+  await openCheckout();
+
+  expect(page!.text()).toContain("Pedido pago");
+  expect(page!.get("time").attributes("datetime")).toBe(previousExpiry);
+  expect(page!.get('[role="alert"]').text()).toBe("Não foi possível consultar a situação do pedido.");
+  expect(page!.findAll("button").map((control) => control.text())).toEqual(["Consultar novamente"]);
+  expect(ordersRequested("POST")).toHaveLength(0);
+
+  latestUnavailable = false;
+  details = { ...details, accessExpiresAt: expiry };
+  await button("Consultar novamente").trigger("click");
+  await flushPromises();
+
+  expect(page!.text()).toContain("Pedido pago");
+  expect(page!.get("time").attributes("datetime")).toBe(expiry);
+  expect(page!.find('[role="alert"]').exists()).toBe(false);
+  expect(button("Fazer nova renovação").exists()).toBe(true);
+  expect(ordersRequested("GET", "/latest")).toHaveLength(2);
+  expect(ordersRequested("POST")).toHaveLength(0);
+});
+
+it.each([
+  { failure: "expired session", destination: "/entrar" },
+  { failure: "changed account", destination: "/area-privada" },
+])("keeps the paid order private after a latest lookup with $failure", async ({ failure, destination }) => {
+  details = { ...order, status: "PAID", latestPayment: approved, accessExpiresAt: previousExpiry };
+  orderExists = true;
+  window.localStorage.setItem("radar.checkout.order." + profile.id, order.id);
+  const fetchCheckout = fetchApi.getMockImplementation()!;
+  fetchApi.mockImplementation(async (input, init) => {
+    if (String(input).endsWith(orderPath + "/latest")) {
+      if (failure === "expired session") {
+        signedIn = false;
+        return response(null, 401);
+      }
+      account = { ...profile, id: "other-account" };
+      return response(null, 503);
+    }
+    return fetchCheckout(input, init);
+  });
+
+  await router.push("/area-privada");
+  await flushPromises();
+  await router.push(checkoutPath);
+  await flushPromises();
+
+  expect(ordersRequested("GET", "/" + order.id)).toHaveLength(1);
+  expect(ordersRequested("GET", "/latest")).toHaveLength(1);
+  expect(router.currentRoute.value.path).toBe(destination);
+  expect(page!.text()).not.toContain("Pedido pago");
+  expect(page!.find("time").exists()).toBe(false);
+  expect(ordersRequested("POST")).toHaveLength(0);
+});
+
+it("reports a latest lookup failure when there is no confirmed order to retain", async () => {
+  orderDetailsUnavailable = true;
+
+  await openCheckout();
+
+  expect(page!.get('[role="alert"]').text()).toBe("Não foi possível carregar o pedido.");
+  expect(button("Consultar novamente").exists()).toBe(true);
+  expect(page!.find("time").exists()).toBe(false);
+  expect(ordersRequested("POST")).toHaveLength(0);
 });

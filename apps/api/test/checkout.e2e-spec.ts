@@ -430,6 +430,63 @@ describe('checkout orders (e2e)', () => {
     return gatewayId;
   }
 
+  it('recovers the latest paid order and updated validity only for its owner after sign-in', async () => {
+    const account = await login();
+    const otherAccount = await login();
+    const admin = await login('ADMIN');
+    const previousExpiry = new Date('2040-06-15T12:00:00.000Z');
+    await prisma.user.update({
+      where: { id: account.id },
+      data: { accessExpiresAt: previousExpiry },
+    });
+    const opened = await startOrder(account.cookie).expect(200);
+    const id: string = opened.body.data.id;
+    stubApprovedCharge();
+    const paid = await payOrder(id, account.cookie)
+      .send(cardPayment)
+      .expect(201);
+    const updatedExpiry = new Date(previousExpiry.getTime() + planDurationMs);
+    const token = account.cookie.slice(SESSION_COOKIE.length + 1);
+    const { sid } = app.get(JwtService).decode<{ sid: string }>(token);
+    await prisma.authSession.update({
+      where: { id: sid },
+      data: { expiresAt: new Date(0) },
+    });
+    const newCookie = await signIn(account.email);
+    gateway.mockClear();
+
+    await getOrder('latest').expect(401);
+    await getOrder('latest', account.cookie).expect(401);
+    await getOrder('latest', admin.cookie).expect(403);
+    await getOrder('latest', otherAccount.cookie).expect(200, { data: null });
+    await getOrder('latest', newCookie)
+      .expect('Cache-Control', 'no-store')
+      .expect(200, {
+        data: {
+          ...opened.body.data,
+          status: 'PAID',
+          accessExpiresAt: updatedExpiry.toISOString(),
+          latestPayment: paid.body.data,
+        },
+      });
+
+    expect(await storedOrders(account.id)).toHaveLength(1);
+    expect(await storedOrders(otherAccount.id)).toHaveLength(0);
+    expect(await storedPayments(id)).toHaveLength(1);
+    expect(gateway).not.toHaveBeenCalled();
+
+    const renewed = await startOrder(newCookie).expect(200);
+    await getOrder('latest', newCookie).expect(200, {
+      data: {
+        ...renewed.body.data,
+        accessExpiresAt: updatedExpiry.toISOString(),
+        latestPayment: null,
+      },
+    });
+    const original = await getOrder(id, newCookie).expect(200);
+    expect(original.body.data.status).toBe('PAID');
+  });
+
   it.each([
     ['first purchase', null],
     ['renewal of an expired plan', new Date('2000-01-01T00:00:00Z')],

@@ -80,7 +80,7 @@ const price = computed(() => {
 
       <div class="checkout-actions">
         <button
-          v-if="order.status === 'PAID'"
+          v-if="order.status === 'PAID' && !orderFailure"
           type="button"
           :disabled="busy"
           @click="startOrder"
@@ -104,7 +104,7 @@ const price = computed(() => {
           Tentar novamente
         </button>
         <button
-          v-if="(!showForm || canRecover || orderFailure || paymentFailure === 'storage-unavailable') && order.status !== 'PAID'"
+          v-if="orderFailure || (order.status !== 'PAID' && (!showForm || canRecover || paymentFailure === 'storage-unavailable'))"
           type="button"
           :disabled="busy"
           @click="consultOrder"

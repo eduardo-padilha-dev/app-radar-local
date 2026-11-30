@@ -81,6 +81,33 @@ export class CheckoutController {
     return this.checkout.startOrder(req.authenticatedUser.id);
   }
 
+  @Get('orders/latest')
+  @RequireRole(Role.DEVELOPER)
+  @ApiCookieAuth()
+  @ApiOperation({ summary: 'Consulta o pedido mais recente da própria conta' })
+  @ApiExtraModels(CheckoutOrderDetails, CheckoutPayment)
+  @ApiOkResponse({
+    schema: {
+      type: 'object',
+      required: ['data'],
+      properties: {
+        data: {
+          anyOf: [
+            { $ref: getSchemaPath(CheckoutOrderDetails) },
+            { type: 'object', nullable: true, enum: [null] },
+          ],
+        },
+      },
+    },
+  })
+  @ApiUnauthorizedResponse({ description: 'Sessão ausente ou inválida.' })
+  @ApiForbiddenResponse({ description: 'Papel não autorizado.' })
+  latestOrder(
+    @Req() req: AuthenticatedRequest,
+  ): Promise<CheckoutOrderDetails | null> {
+    return this.checkout.getLatestOwnedOrder(req.authenticatedUser.id);
+  }
+
   @Get('orders/:id')
   @RequireRole(Role.DEVELOPER)
   @ApiCookieAuth()

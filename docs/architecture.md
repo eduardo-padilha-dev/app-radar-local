@@ -446,6 +446,38 @@ e o ID local da tentativa é usado como `X-Idempotency-Key` no Mercado Pago.
 retomá-lo após falha de comunicação, sem abrir outra tentativa enquanto houver
 um resultado pendente. O token do cartão e o documento ficam fora do banco.
 
+Na consulta de um pedido aberto com uma tentativa pendente, `pendingSubmission`
+informa o identificador do envio e seu estado. `LOCAL` indica que a tentativa
+pode ser retomada, `DISPATCHING` indica que a reserva de envio está em vigor e
+`AT_GATEWAY` indica que o pagamento já tem um identificador no provedor. Uma
+tentativa antiga pode ter o identificador de envio nulo.
+
+Na retomada, o checkout consulta um pedido aberto diretamente pelo ID salvo.
+Se o ID estiver ausente, não for encontrado ou apontar para um pedido pago,
+`GET /checkout/orders/latest` recupera o pedido mais recente da conta
+autenticada, inclusive se estiver pago.
+A consulta usa o mesmo formato do pedido consultado por ID e retorna
+`{"data": null}` para uma conta sem pedidos. Ao voltar após o login, o checkout
+usa essa consulta para exibir o resultado e a validade mesmo quando o
+armazenamento local falhou. Se a consulta mais recente falhar temporariamente,
+a tela preserva uma confirmação de pagamento já recebida para a mesma conta e
+oferece repetir a consulta. Abrir outra renovação após um pedido pago exige uma
+ação na tela.
+
+O checkout guarda a chave por aba antes de fazer o primeiro envio. Ao recarregar,
+uma tentativa `LOCAL` pode ser reenviada com a chave devolvida pela API, mesmo
+quando o navegador não consegue gravá-la. O formulário gera um novo token se
+precisar ser preenchido outra vez. O token e o documento não são persistidos no
+navegador. O parâmetro opcional `resumeAfter` leva o ID da última tentativa
+conhecida ou `none` se a consulta anterior não encontrou tentativa. Ao criar uma
+tentativa, o serviço compara essa informação com a tentativa mais recente sob
+bloqueio e responde `409` se o pedido tiver avançado. Uma chave que já identifica
+uma tentativa é tratada como reenvio.
+
+A tela usa o resultado confirmado na resposta da cobrança mesmo quando a
+consulta seguinte falha. A validade atualizada é exibida após a consulta do
+pedido.
+
 A resposta autenticada da cobrança ou a consulta autenticada após validar a
 assinatura do webhook fornece a aprovação. Pedido, tentativa, valor, moeda e
 recebedor são conferidos antes de confirmar. A transação bloqueia a conta e o
