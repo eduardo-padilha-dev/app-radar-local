@@ -34,12 +34,38 @@ const router = createRouter({
       name: "private-area",
       component: () => import("../../features/auth/PrivateAreaPage.vue"),
       props: (route) => ({ profile: route.meta.sessionProfile }),
-      beforeEnter: async (to) => {
+      beforeEnter: async (to, from) => {
         try {
-          to.meta.sessionProfile = await getSession();
+          const profile = await getSession();
+          if (profile.role === "DEVELOPER" && from.name === "login" && from.query.checkout === "retomar") {
+            return { name: "checkout", query: { retomar: "1" }, replace: true };
+          }
+          to.meta.sessionProfile = profile;
         } catch (error) {
           if (error instanceof HttpError && error.statusCode === 401) {
             return { name: "login", replace: true };
+          }
+          throw error;
+        }
+      },
+    },
+
+    {
+      path: "/area-privada/checkout",
+      name: "checkout",
+      component: () => import("../../features/payments/CheckoutPage.vue"),
+      props: (route) => ({
+        accountId: route.meta.sessionProfile?.id,
+        resumeOnly: route.query.retomar === "1",
+      }),
+      beforeEnter: async (to) => {
+        try {
+          const profile = await getSession();
+          if (profile.role !== "DEVELOPER") return { name: "private-area", replace: true };
+          to.meta.sessionProfile = profile;
+        } catch (error) {
+          if (error instanceof HttpError && error.statusCode === 401) {
+            return { name: "login", query: { checkout: "retomar" }, replace: true };
           }
           throw error;
         }

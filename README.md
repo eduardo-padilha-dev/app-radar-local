@@ -145,6 +145,59 @@ sessão e faça as consultas no Swagger com o cookie da mesma janela.
    consulta no Swagger para confirmar que a sessão saiu da lista e a
    sessão atual continua ativa.
 
+### Demonstrar pagamentos em sandbox
+
+Após o Quick Start, use as credenciais de teste da mesma aplicação em
+**Suas integrações**. Configure o webhook antes de executar os cenários de
+pagamento. [Compra de teste com cartão no Mercado Pago](https://www.mercadopago.com.br/developers/pt/docs/checkout-bricks/integration-test/test-payment-flow).
+
+| Variável | Valor fornecido pelo ambiente |
+| --- | --- |
+| `PAGAMENTO_ACCESS_TOKEN` | Access Token de teste, com prefixo `TEST-`. |
+| `PAGAMENTO_PUBLIC_KEY` | Public Key de teste, com prefixo `TEST-`. A API fornece essa chave ao formulário. |
+| `PAGAMENTO_WEBHOOK_SECRET` | Assinatura secreta gerada ao configurar o webhook da aplicação. |
+
+O Radar Local exige o prefixo `TEST-` nas duas credenciais. O Mercado Pago
+documenta Access Tokens de teste com prefixo `APP_USR` para algumas integrações.
+Se o painel fornecer esse formato para sua aplicação, a demonstração fica
+bloqueada nesta versão. [Credenciais do Mercado Pago](https://www.mercadopago.com.br/developers/pt/docs/checkout-bricks/additional-content/your-integrations/credentials).
+
+#### Configurar a entrega do webhook
+
+1. Abra um túnel HTTPS que encaminhe para a API local na porta 3000. No painel
+   da mesma aplicação do Mercado Pago, em **Webhooks → Configurar notificações**,
+   registre a URL pública do túnel com o caminho `/webhooks/mercadopago` em
+   **URL modo teste**, selecione **Pagamentos** (`payment`) e salve.
+   [Webhooks do Mercado Pago](https://www.mercadopago.com.br/developers/pt/docs/checkout-api-payments/additional-content/your-integrations/notifications/webhooks).
+2. Forneça as três variáveis no ambiente da API ou no `apps/api/.env` local,
+   usando o segredo gerado pelo painel, e reinicie a API antes da compra de teste.
+3. Se o túnel falhar, faça a demonstração da entrega do webhook na **Atividade
+   15**. Configure a **URL modo teste** com o endereço HTTPS da API publicada
+   seguido de `/webhooks/mercadopago` e use o cenário `APRO` para conferir a
+   entrega e o pedido.
+
+#### Conferir os três resultados no checkout
+
+1. Entre como desenvolvedor com um e-mail diferente do usado na conta do
+   Mercado Pago. Abra **Contratar ou renovar plano** na área privada e confira
+   o pedido de R$ 9,90.
+2. Preencha o formulário com os dados de um cartão de teste e use o código
+   do cenário no campo do nome do titular. Siga a tabela oficial para os dados
+   do cartão e do documento. [Cartões de teste do Mercado Pago](https://www.mercadopago.com.br/developers/pt/docs/checkout-bricks/integration-test/test-cards).
+3. Execute os cenários nesta ordem e confira os resultados no Radar Local.
+
+   | Titular | Ação e resultado esperado |
+   | --- | --- |
+   | `OTHE` | A tela mostra **Pagamento recusado**. A validade continua como antes e **Tentar novamente** reabre o formulário para o mesmo pedido. |
+   | `APRO` | Use **Tentar novamente** no pedido anterior. A tela mostra **Pedido pago** e a validade atualizada em 30 dias. Na inspeção do túnel ou no painel de notificações do Mercado Pago, confira o HTTP `200` da entrega para o mesmo ID de pagamento. |
+   | `CONT` | Use **Fazer nova renovação** para abrir outro pedido. O pagamento permanece em análise no sandbox e a validade anterior é preservada. Recarregue a página ou entre novamente e use **Consultar pedido** para verificar o mesmo pedido. |
+
+A confirmação de um pagamento em análise é demonstrada pelo teste com dublê em
+[`payment-webhook.e2e-spec.ts`](apps/api/test/payment-webhook.e2e-spec.ts).
+O teste simula o webhook de aprovação sem sessão, verifica no banco o pedido
+pago, o pagamento aprovado e a extensão da validade em 30 dias, e consulta a
+nova validade após o login.
+
 ### Testes locais
 
 Com o PostgreSQL ativo, crie o banco separado uma vez por volume do Docker:
@@ -155,7 +208,9 @@ docker compose exec db createdb -U app appdb_test
 
 A suíte de integração usa `TEST_DATABASE_URL` e aplica as migrations ao banco de
 teste. O nome desse banco deve terminar em `_test`. Os testes de cadastro e confirmação
-simulam o envio de e-mail.
+simulam o envio de e-mail. No CI, a suíte de pagamentos usa credenciais fictícias e um
+dublê do gateway. Os testes conferem no banco os efeitos de assinatura válida e
+inválida, confirmação de pagamento em análise e avisos repetidos ou fora de ordem.
 
 Para verificar a API, execute na raiz:
 

@@ -52,7 +52,7 @@ criados no setup. Nenhuma dependência direta entra sem declaração aqui.
 Os provedores externos serão acessados por adaptadores no backend com `fetch`
 nativo, sem SDK obrigatório. Na US08, o frontend usa o Card Payment Brick do
 Mercado Pago e envia o token do cartão. O backend consulta e cria pagamentos
-pela API de Pagamentos. A spec detalhará o contrato com o gateway e a validação
+pela API de Pagamentos. A spec registra o contrato com o gateway e a validação
 do webhook.
 
 ### Dependências auxiliares previstas
@@ -300,7 +300,7 @@ explícita na cobrança. Campos opcionais anuláveis. Enumerações detalhadas n
 | Histórico de resultados | `SearchResult` / `search_results` | `id`, `userId`, `establishmentId`, `firstSeenAt`, `lastSeenAt`, `isDismissed` |
 | Acompanhamento | `FollowUp` / `follow_ups` | `id`, `searchResultId`, `status`, `projectAmount` |
 | Pedido | `Order` / `orders` | `id`, `userId`, `amount`, `currency`, `status`, `createdAt`, `accessGrantedAt` |
-| Pagamento | `Payment` / `payments` | `id`, `orderId`, `provider`, `providerPaymentId`, `amount`, `currency`, `status`, `confirmedAt` |
+| Pagamento | `Payment` / `payments` | `id`, `orderId`, `submissionId`, `provider`, `providerPaymentId`, `amount`, `currency`, `status`, `createdAt`, `confirmedAt`, `dispatchExpiresAt` |
 
 `sourceUpdatedAt` é a data de atualização da cópia local, sem prometer verificação
 real do negócio. Dados públicos de estabelecimento podem ser compartilhados;
@@ -394,12 +394,15 @@ erDiagram
     payments {
         uuid id PK
         uuid orderId FK
+        uuid submissionId
         string provider
         string providerPaymentId
         decimal amount
         string currency
         string status
+        datetime createdAt
         datetime confirmedAt
+        datetime dispatchExpiresAt
     }
 ```
 
@@ -418,6 +421,70 @@ quando existir ID externo. Um acompanhamento por resultado no histórico; o
 proprietário vem desse vínculo, sem duplicá-lo. Cada pedido aceita várias
 cobranças/tentativas, mas concede acesso uma vez. Usar `accessGrantedAt` com
 transação e atualização condicional; unicidade do pagamento sozinha não basta.
+
+#### Estados do pedido e da tentativa na US08
+
+```mermaid
+stateDiagram-v2
+    [*] --> OPEN
+    OPEN --> OPEN: tentativa pendente ou recusada
+    OPEN --> PAID: aprovação autenticada e correlacionada
+    PAID --> [*]
+```
+
+A tentativa nasce `PENDING`. O gateway pode informar `REJECTED` ou
+`APPROVED`. Uma recusa confirmada permite abrir outra tentativa no mesmo
+pedido. Uma aprovação autenticada pode resolver uma tentativa anteriormente
+registrada como recusada. Um aviso pendente preserva o estado já registrado.
+Uma tentativa `APPROVED` permanece aprovada, e um pedido `PAID` permanece pago
+mesmo com resultados antigos, repetidos ou de outra tentativa do pedido.
+
+A abertura retoma o pedido `OPEN` da conta, protegido por índice único parcial.
+O cabeçalho `Idempotency-Key` identifica o envio por pedido em `submissionId`,
+e o ID local da tentativa é usado como `X-Idempotency-Key` no Mercado Pago.
+`dispatchExpiresAt` reserva o envio durante a chamada externa e permite
+retomá-lo após falha de comunicação, sem abrir outra tentativa enquanto houver
+um resultado pendente. O token do cartão e o documento ficam fora do banco.
+
+Na consulta de um pedido aberto com uma tentativa pendente, `pendingSubmission`
+informa o identificador do envio e seu estado. `LOCAL` indica que a tentativa
+pode ser retomada, `DISPATCHING` indica que a reserva de envio está em vigor e
+`AT_GATEWAY` indica que o pagamento já tem um identificador no provedor. Uma
+tentativa antiga pode ter o identificador de envio nulo.
+
+Na retomada, o checkout consulta um pedido aberto diretamente pelo ID salvo.
+Se o ID estiver ausente, não for encontrado ou apontar para um pedido pago,
+`GET /checkout/orders/latest` recupera o pedido mais recente da conta
+autenticada, inclusive se estiver pago.
+A consulta usa o mesmo formato do pedido consultado por ID e retorna
+`{"data": null}` para uma conta sem pedidos. Ao voltar após o login, o checkout
+usa essa consulta para exibir o resultado e a validade mesmo quando o
+armazenamento local falhou. Se a consulta mais recente falhar temporariamente,
+a tela preserva uma confirmação de pagamento já recebida para a mesma conta e
+oferece repetir a consulta. Abrir outra renovação após um pedido pago exige uma
+ação na tela.
+
+O checkout guarda a chave por aba antes de fazer o primeiro envio. Ao recarregar,
+uma tentativa `LOCAL` pode ser reenviada com a chave devolvida pela API, mesmo
+quando o navegador não consegue gravá-la. O formulário gera um novo token se
+precisar ser preenchido outra vez. O token e o documento não são persistidos no
+navegador. O parâmetro opcional `resumeAfter` leva o ID da última tentativa
+conhecida ou `none` se a consulta anterior não encontrou tentativa. Ao criar uma
+tentativa, o serviço compara essa informação com a tentativa mais recente sob
+bloqueio e responde `409` se o pedido tiver avançado. Uma chave que já identifica
+uma tentativa é tratada como reenvio.
+
+A tela usa o resultado confirmado na resposta da cobrança mesmo quando a
+consulta seguinte falha. A validade atualizada é exibida após a consulta do
+pedido.
+
+A resposta autenticada da cobrança ou a consulta autenticada após validar a
+assinatura do webhook fornece a aprovação. Pedido, tentativa, valor, moeda e
+recebedor são conferidos antes de confirmar. A transação bloqueia a conta e o
+pedido nessa ordem. Na primeira aprovação válida, grava o pagamento, marca o
+pedido como pago e atualiza a validade em 30 dias a partir da maior data entre
+a validade anterior e o instante da confirmação. O campo `accessGrantedAt`
+impede outra concessão para o mesmo pedido.
 
 ### 🌍 5.3. O banco por ambiente
 
@@ -473,6 +540,8 @@ integral. Qualquer mudança de stack ou entidades exige atualização explícita
 | Consulta da sessão atual e de sessão própria | `AuthModule` (`apps/api/src/modules/auth/`) | `AuthSessionGuard` global. A consulta por ID exige propriedade no serviço | `PrismaService` (`User`, `AuthSession`) | US03 |
 | Gestão das próprias sessões | `AuthModule` (`apps/api/src/modules/auth/`) | `AuthSessionGuard` global. O serviço filtra pela conta autenticada e as mutações validam a origem web | `PrismaService` (`AuthSession`) | US11 |
 | Verificação de acesso administrativo | `AuthModule` (`apps/api/src/modules/auth/`) | `AuthSessionGuard` global com `@RequireRole(Role.ADMIN)` | `PrismaService` (`User`, `AuthSession`) | US03 |
+| Checkout e situação do pedido | `PaymentsModule` (`apps/api/src/modules/payments/`) | Sessão de desenvolvedor e propriedade do pedido. Mutações validam a origem web. | `PrismaService` (`Order`, `Payment`, `User`), adaptador Mercado Pago | US08 |
+| Confirmação por webhook | `PaymentsModule` (`apps/api/src/modules/payments/`) | `@PublicRoute()` com validação da assinatura antes da consulta ao gateway | `PrismaService` (`Order`, `Payment`, `User`), adaptador Mercado Pago | US08 |
 
 A confirmação grava `User.emailVerifiedAt` e `EmailVerification.usedAt` na
 mesma transação. Confirmação e reenvio usam a mesma trava por conta. O reenvio
