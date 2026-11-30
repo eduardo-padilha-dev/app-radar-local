@@ -13,7 +13,7 @@ import {
 import { usePrivateSession } from "./usePrivateSession";
 
 const { profile } = defineProps<{ profile: SessionProfile }>();
-const { state, revalidateSession, logoutStatus, endSession } = usePrivateSession(profile);
+const { state, revalidateSession, logoutStatus, endSession, requireLogin } = usePrivateSession(profile);
 const { sessionList, sessionActionsDisabled, actionFailure, removalState, updateSession } =
   useManagedSessions();
 
@@ -80,8 +80,7 @@ function useManagedSessions() {
         if (!isCurrentQuery()) return;
         confirmingAccount = false;
         if (error instanceof HttpError && error.statusCode === 401) {
-          state.value = { status: "signed-out" };
-          await router.replace({ name: "login" }).catch(() => undefined);
+          await requireLogin();
         } else {
           listState.value = { status: "failed" };
         }
@@ -139,7 +138,9 @@ function useManagedSessions() {
       await request(session.id);
       refreshListForAccount();
     } catch (error) {
-      if (action === "remove" && error instanceof HttpError && error.statusCode === 409) {
+      if (error instanceof HttpError && error.statusCode === 401) {
+        await revalidateSession();
+      } else if (action === "remove" && error instanceof HttpError && error.statusCode === 409) {
         if (!isPrivateArea() || removalState.value?.status !== "pending") return;
         removalState.value = { accountId, status: "refused" };
         // Revalidation reloads the list once the profile is verified again.

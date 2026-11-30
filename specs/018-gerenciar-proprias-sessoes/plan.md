@@ -37,7 +37,7 @@
   - Teste primeiro: simular que a API aplicou a mutação e a resposta se perdeu. A tela deve permitir recarregar a lista e verificar o resultado antes de tentar novamente. Testar ainda a repetição HTTP de uma revogação (204, preserva a data original) e de uma exclusão (404 genérico, preserva as demais sessões). O RED inicial é a ausência de recuperação na tela, mesmo que os testes HTTP de regressão já passem.
   - Arquivos previstos: apps/api/test/auth-session.e2e-spec.ts, apps/api/src/modules/auth/auth-session.service.ts, apps/web/src/features/auth/{PrivateAreaPage.vue,PrivateAreaPage.spec.ts}.
 
-- [ ] **Tarefa 6 — Pedir login quando a sessão expirar**
+- [x] **Tarefa 6 — Pedir login quando a sessão expirar**
   - Cobre: CA7 na interface, nas ações de revogar e remover.
   - Teste primeiro: entrar com sessão válida e simular 401 ao revogar e ao remover. A lista privada deve sumir e o usuário deve ser encaminhado ao login pelo fluxo existente. O RED inicial é a ausência do tratamento de sessão inválida nessas operações.
   - Arquivos previstos: apps/web/src/features/auth/{PrivateAreaPage.vue,PrivateAreaPage.spec.ts,usePrivateSession.ts}.

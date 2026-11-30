@@ -177,6 +177,129 @@ it("removes an ended session and reloads the list on success", async () => {
 });
 
 it.each([
+  {
+    action: "Revogar",
+    method: "PATCH",
+    path: "/auth/sessions/device-4/revoke",
+    target: { ...managedSessions[0]!, id: "device-4", isCurrent: false },
+  },
+  {
+    action: "Remover",
+    method: "DELETE",
+    path: "/auth/sessions/device-2",
+    target: managedSessions[1]!,
+  },
+] as const)("requires a new login when $action returns 401", async ({ action, method, path, target }) => {
+  const mutation = deferResponse();
+  let sessionExpired = false;
+  const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (input, init) => {
+    const url = String(input);
+    if (url.endsWith(path) && init?.method === method) return mutation.promise;
+    if (url.endsWith("/auth/sessions")) {
+      return sessionList(profile.id, [managedSessions[0]!, target]);
+    }
+    if (url.endsWith("/auth/session") && sessionExpired) {
+      return new Response(null, { status: 401 });
+    }
+    return validSession();
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  await router.push("/entrar");
+  await router.push("/area-privada");
+  const page = mount(App, { global: { plugins: [router] } });
+  try {
+    await flushPromises();
+    expect(page.text()).toContain("Minhas sessões");
+    const targetRow = page.findAll("li")[1]!;
+    const actionButton = targetRow.findAll("button").find((button) => button.text() === action);
+    expect(actionButton).toBeDefined();
+    await actionButton!.trigger("click");
+    expect(fetchMock.mock.calls.some(([input, init]) => String(input).endsWith(path) && init?.method === method)).toBe(true);
+
+    sessionExpired = true;
+    mutation.resolve(new Response(null, { status: 401 }));
+    await flushPromises();
+
+    expect(router.currentRoute.value.name).toBe("login");
+    expect(page.get("h1").text()).toBe("Entre no Radar Local");
+    expect(page.text()).not.toContain("Olá, Ana.");
+    expect(page.text()).not.toContain("Minhas sessões");
+  } finally {
+    page.unmount();
+  }
+});
+
+it.each([
+  { arrival: "before", account: "different" },
+  { arrival: "after", account: "different" },
+  { arrival: "before", account: "same" },
+  { arrival: "after", account: "same" },
+] as const)(
+  "keeps the new login for the $account account when the old session's 401 arrives $arrival confirmation",
+  async ({ arrival, account }) => {
+    const newProfile = account === "same"
+      ? profile
+      : { id: "user-2", name: "Marina", role: "DEVELOPER" };
+    const mutation = deferResponse();
+    const revalidation = deferResponse();
+    let signedInAgain = false;
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/auth/sessions/device-2") && init?.method === "DELETE") {
+        return mutation.promise;
+      }
+      if (url.endsWith("/auth/sessions")) {
+        return signedInAgain
+          ? sessionList(newProfile.id, managedSessions)
+          : sessionList(profile.id, managedSessions.slice(0, 2));
+      }
+      if (signedInAgain) return (await revalidation.promise).clone();
+      return validSession();
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    await router.push("/entrar");
+    await router.push("/area-privada");
+    const page = mount(App, { global: { plugins: [router] } });
+
+    try {
+      await flushPromises();
+      expect(page.text()).toContain("Olá, Ana.");
+      const actionButton = page.findAll("li")[1]!
+        .findAll("button")
+        .find((button) => button.text() === "Remover");
+      expect(actionButton).toBeDefined();
+      await actionButton!.trigger("click");
+      expect(fetchMock.mock.calls.some(([input, init]) =>
+        String(input).endsWith("/auth/sessions/device-2") && init?.method === "DELETE",
+      )).toBe(true);
+
+      signedInAgain = true;
+      window.dispatchEvent(new Event("focus"));
+      await flushPromises();
+      expect(page.text()).not.toContain("Minhas sessões");
+
+      if (arrival === "before") {
+        mutation.resolve(new Response(null, { status: 401 }));
+        await flushPromises();
+      }
+      revalidation.resolve(validSession(newProfile));
+      await flushPromises();
+      expect(page.text()).toContain(`Olá, ${newProfile.name}.`);
+      if (arrival === "after") {
+        mutation.resolve(new Response(null, { status: 401 }));
+        await flushPromises();
+      }
+
+      expect(router.currentRoute.value.path).toBe("/area-privada");
+      expect(page.text()).toContain(`Olá, ${newProfile.name}.`);
+      expect(page.findAll("li")).toHaveLength(3);
+    } finally {
+      page.unmount();
+    }
+  },
+);
+
+it.each([
   { action: "Revogar", method: "PATCH", targetStatus: "active", result: ["Ativa", "Revogada"] },
   { action: "Remover", method: "DELETE", targetStatus: "revoked", result: ["Ativa"] },
 ])("recovers the list when the response to $action is lost", async ({ action, method, targetStatus, result }) => {
