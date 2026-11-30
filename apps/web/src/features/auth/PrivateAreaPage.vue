@@ -170,6 +170,9 @@ function useManagedSessions() {
       <template v-if="logoutStatus === 'idle'">
         <h1>{{ state.profile.role === "ADMIN" ? "Área da administração" : "Área do desenvolvedor" }}</h1>
         <p>Olá, {{ state.profile.name }}.</p>
+        <RouterLink v-if="state.profile.role === 'DEVELOPER'" :to="{ name: 'checkout' }">
+          Contratar ou renovar plano
+        </RouterLink>
         <section aria-labelledby="sessions-heading">
           <h2 id="sessions-heading">Minhas sessões</h2>
           <p

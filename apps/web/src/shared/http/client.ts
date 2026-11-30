@@ -15,13 +15,17 @@ export class HttpTransportError extends Error {
 }
 
 type HttpOptions = Pick<RequestInit, "credentials">;
+type JsonPostOptions = HttpOptions & Pick<RequestInit, "headers">;
 
-export function post<T>(path: string, body: unknown, options?: HttpOptions): Promise<T> {
+export function post<T>(path: string, body: unknown, options?: JsonPostOptions): Promise<T> {
+  const { headers, ...requestOptions } = options ?? {};
+  const extraHeaders = headers ? new Headers(headers) : undefined;
+  extraHeaders?.set("Content-Type", "application/json");
   return request<T>(path, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: extraHeaders ?? { "Content-Type": "application/json" },
     body: JSON.stringify(body),
-    ...options,
+    ...requestOptions,
   });
 }
 

@@ -41,7 +41,7 @@
   - Teste primeiro: aprovar pela resposta da cobrança e, em outro cenário, por webhook após estado pendente. Conferir pagamento, pedido e validade para primeira contratação, plano ativo e plano vencido. Simular falha ao atualizar a validade e verificar rollback. Concorrer resposta com webhook, repetir avisos, incluir aviso antigo e aprovação de outra tentativa do mesmo pedido. Conferir um registro por ID do gateway, pedido ainda pago e uma única concessão. O RED é a ausência da atualização transacional e da proteção por pedido.
   - Arquivos previstos: `apps/api/prisma/schema.prisma`, `apps/api/prisma/migrations/`, `apps/api/src/integrations/mercado-pago/mercado-pago.service.ts`, `apps/api/src/modules/payments/`, `apps/api/test/checkout.e2e-spec.ts`, `apps/api/test/payment-webhook.e2e-spec.ts`.
 
-- [ ] **Tarefa 7 — Apresentar o checkout e a situação do pedido**
+- [x] **Tarefa 7 — Apresentar o checkout e a situação do pedido**
   - Cobre: CA3, Card Payment Brick, CA4 e CA5, experiência de reenvio e retentativa, CA6, retomada visual, e CA8, estado pago e validade na tela.
   - Teste primeiro: com dublês do Brick e da API, abrir o checkout pela área privada, inicializar o Brick com a chave pública e conferir o envio sem valor nem dados brutos do cartão. Verificar bloqueio de clique duplo, retomada do mesmo pedido após recarregar ou entrar novamente, estado em análise sem nova tentativa, recusa com nova tentativa e aprovação com validade exibida. O RED é a ausência do checkout na área autenticada.
   - Arquivos previstos: `apps/web/src/features/payments/`, `apps/web/src/features/auth/PrivateAreaPage.vue`, `apps/web/src/app/router/index.ts`, `apps/web/src/shared/http/client.ts`, `apps/web/src/shared/http/client.spec.ts`.
