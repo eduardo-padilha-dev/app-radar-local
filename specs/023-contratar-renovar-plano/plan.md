@@ -46,7 +46,7 @@
   - Teste primeiro: com dublês do Brick e da API, abrir o checkout pela área privada, inicializar o Brick com a chave pública e conferir o envio sem valor nem dados brutos do cartão. Verificar bloqueio de clique duplo, retomada do mesmo pedido após recarregar ou entrar novamente, estado em análise sem nova tentativa, recusa com nova tentativa e aprovação com validade exibida. O RED é a ausência do checkout na área autenticada.
   - Arquivos previstos: `apps/web/src/features/payments/`, `apps/web/src/features/auth/PrivateAreaPage.vue`, `apps/web/src/app/router/index.ts`, `apps/web/src/shared/http/client.ts`, `apps/web/src/shared/http/client.spec.ts`.
 
-- [ ] **Tarefa 8 — Validar a entrega em sandbox e no CI**
+- [x] **Tarefa 8 — Validar a entrega em sandbox e no CI**
   - Cobre: CA10.
   - Teste primeiro: executar a suíte de integração com banco limpo e sem credenciais reais, incluindo assinatura válida e inválida, confirmação após análise, repetição e aviso fora de ordem. Verificar que a configuração de exemplo declara as três variáveis com valores vazios. Realizar a demonstração manual com `APRO`, `OTHE` e `CONT`. Verificar a entrega real pelo túnel ou registrar a demonstração do webhook para a Atividade 15 caso o túnel não funcione. O RED inicial é a ausência da configuração documentada e de um fluxo verificável pelos três resultados em sandbox.
   - Arquivos previstos: `apps/api/.env.example`, `apps/api/test/payment-webhook.e2e-spec.ts`, `README.md`, `.github/workflows/ci.yml` se o job precisar de configuração adicional para o dublê.

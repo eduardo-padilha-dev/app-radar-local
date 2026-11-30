@@ -1,6 +1,8 @@
 import type { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
+import { parse } from 'dotenv';
 import { createHmac, randomInt, randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import request from 'supertest';
 import type { App } from 'supertest/types.js';
 import { AppModule } from '../src/app.module.js';
@@ -28,6 +30,20 @@ const collectorUrl = 'https://api.mercadolibre.com/users/me';
 const origin = 'https://web.example';
 const password = 'webhook test password';
 const accessExpiresAt = new Date('2030-12-01T00:00:00Z');
+
+describe('Mercado Pago example configuration', () => {
+  it('declares the three environment variables with empty values', () => {
+    const file = new URL('../.env.example', import.meta.url);
+    const example = parse(readFileSync(file));
+    const paymentVariables = [
+      'PAGAMENTO_ACCESS_TOKEN',
+      'PAGAMENTO_PUBLIC_KEY',
+      'PAGAMENTO_WEBHOOK_SECRET',
+    ];
+
+    expect(paymentVariables.filter((name) => example[name] !== '')).toEqual([]);
+  });
+});
 
 describe('Mercado Pago payment webhook (e2e)', () => {
   let app: INestApplication<App>;
