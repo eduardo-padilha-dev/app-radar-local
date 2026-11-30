@@ -3,11 +3,16 @@ import {
   Inject,
   Injectable,
   ServiceUnavailableException,
+  UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { isUUID } from 'class-validator';
 import { readSandboxPaymentCredentials } from '../../config/environment.js';
+import { verifyMercadoPagoWebhook } from './mercado-pago-webhook-signature.js';
 
 export const paymentRequestTimeoutMs = 10_000;
+const paymentsUrl = 'https://api.mercadopago.com/v1/payments';
+const accountUrl = 'https://api.mercadolibre.com/users/me';
 
 type PaymentRequest = {
   amount: number;
@@ -17,6 +22,13 @@ type PaymentRequest = {
   paymentMethodId: string;
   identification: { type: string; number: string };
   payerEmail: string;
+};
+
+type VerifiedPaymentDetails = {
+  orderId: string;
+  paymentId: string;
+  amount: string;
+  currency: string;
 };
 
 @Injectable()
@@ -32,11 +44,9 @@ export class MercadoPagoService {
     deadline: number,
   ): Promise<{ id: string; rejected: boolean }> {
     const { accessToken } = this.getCredentials();
-    let body: unknown;
-    try {
-      const remainingMs = Math.ceil(deadline - performance.now());
-      if (remainingMs <= 0) throw new BadGatewayException();
-      const response = await fetch('https://api.mercadopago.com/v1/payments', {
+    const body = await this.fetchJson(
+      paymentsUrl,
+      {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${accessToken}`,
@@ -58,6 +68,88 @@ export class MercadoPagoService {
             },
           },
         }),
+      },
+      deadline,
+    );
+
+    const id = normalizeId(body.id);
+    if (!id) throw new BadGatewayException();
+    return { id, rejected: body.status === 'rejected' };
+  }
+
+  verifyWebhook(
+    dataId: unknown,
+    requestId: unknown,
+    signature: unknown,
+  ): string {
+    const secret = this.config.get<unknown>('PAGAMENTO_WEBHOOK_SECRET');
+    if (typeof secret !== 'string' || !secret.trim()) {
+      throw new ServiceUnavailableException();
+    }
+
+    const verifiedId = verifyMercadoPagoWebhook(
+      dataId,
+      requestId,
+      signature,
+      secret,
+    );
+    if (!verifiedId) throw new UnauthorizedException();
+    return verifiedId;
+  }
+
+  async lookupPayment(
+    providerPaymentId: string,
+  ): Promise<VerifiedPaymentDetails | null> {
+    const { accessToken } = this.getCredentials();
+    const deadline = performance.now() + paymentRequestTimeoutMs;
+    const options = {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${accessToken}` },
+    };
+    const body = await this.fetchJson(
+      `${paymentsUrl}/${providerPaymentId}`,
+      options,
+      deadline,
+    );
+    const orderId = body.external_reference;
+    const paymentId = isRecord(body.metadata)
+      ? body.metadata.payment_id
+      : undefined;
+    const amount = normalizeAmount(body.transaction_amount);
+    const currency = body.currency_id;
+    const collectorId = normalizeId(body.collector_id);
+
+    if (
+      normalizeId(body.id) !== providerPaymentId ||
+      typeof orderId !== 'string' ||
+      !isUUID(orderId) ||
+      typeof paymentId !== 'string' ||
+      !isUUID(paymentId) ||
+      amount === null ||
+      typeof currency !== 'string' ||
+      !collectorId
+    ) {
+      return null;
+    }
+
+    const account = await this.fetchJson(accountUrl, options, deadline);
+    const accountId = normalizeId(account.id);
+    if (!accountId) throw new BadGatewayException();
+    if (collectorId !== accountId) return null;
+
+    return { orderId, paymentId, amount, currency };
+  }
+
+  private async fetchJson(
+    url: string,
+    options: RequestInit,
+    deadline: number,
+  ): Promise<Record<string, unknown>> {
+    try {
+      const remainingMs = Math.ceil(deadline - performance.now());
+      if (remainingMs <= 0) throw new BadGatewayException();
+      const response = await fetch(url, {
+        ...options,
         redirect: 'error',
         signal: AbortSignal.timeout(remainingMs),
       });
@@ -65,23 +157,12 @@ export class MercadoPagoService {
         await response.body?.cancel();
         throw new BadGatewayException();
       }
-      body = await response.json();
+      const body: unknown = await response.json();
+      if (!isRecord(body)) throw new BadGatewayException();
+      return body;
     } catch {
       throw new BadGatewayException();
     }
-
-    if (!body || typeof body !== 'object' || !('id' in body)) {
-      throw new BadGatewayException();
-    }
-    const { id } = body;
-    const rejected = 'status' in body && body.status === 'rejected';
-    if (typeof id === 'number' && Number.isSafeInteger(id) && id > 0) {
-      return { id: String(id), rejected };
-    }
-    if (typeof id === 'string' && /^[1-9]\d*$/.test(id)) {
-      return { id, rejected };
-    }
-    throw new BadGatewayException();
   }
 
   private getCredentials() {
@@ -93,4 +174,22 @@ export class MercadoPagoService {
 
     return credentials;
   }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function normalizeId(value: unknown): string | null {
+  if (typeof value === 'number' && Number.isSafeInteger(value) && value > 0) {
+    return String(value);
+  }
+  return typeof value === 'string' && /^[1-9]\d*$/.test(value) ? value : null;
+}
+
+function normalizeAmount(value: unknown): string | null {
+  const amount = typeof value === 'number' ? String(value) : value;
+  return typeof amount === 'string' && /^\d+(?:\.\d+)?$/.test(amount)
+    ? amount
+    : null;
 }

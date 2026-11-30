@@ -175,7 +175,6 @@ export class CheckoutService {
     const reservedAttempt = {
       id: payment.id,
       status: PaymentStatus.PENDING,
-      providerPaymentId: null,
       dispatchExpiresAt: dispatch.dispatchExpiresAt,
     };
     let result;
@@ -203,7 +202,10 @@ export class CheckoutService {
     // A newer reservation or a recorded gateway result takes precedence.
     const select = { id: true, status: true } as const;
     const [recordedPayment] = await this.prisma.payment.updateManyAndReturn({
-      where: reservedAttempt,
+      where: {
+        ...reservedAttempt,
+        OR: [{ providerPaymentId: null }, { providerPaymentId: result.id }],
+      },
       data: {
         dispatchExpiresAt: null,
         providerPaymentId: result.id,

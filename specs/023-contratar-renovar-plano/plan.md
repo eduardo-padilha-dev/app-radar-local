@@ -31,7 +31,7 @@
   - Teste primeiro: simular envio concorrente, timeout e repetição do mesmo envio. Conferir uma única tentativa ativa, a mesma chave de idempotência em qualquer reenvio ao gateway e a validade intacta enquanto o resultado for desconhecido. Após recusa confirmada, repetir a requisição antiga e comprovar que ela não abre tentativa. Enviar uma nova tentativa deliberada no mesmo pedido e verificar novo registro e nova chave. O RED é a falta de distinção entre repetição, estado desconhecido e nova tentativa.
   - Arquivos previstos: `apps/api/src/integrations/mercado-pago/mercado-pago.service.ts`, `apps/api/src/modules/payments/`, `apps/api/prisma/schema.prisma`, `apps/api/prisma/migrations/` se a restrição exigir ajuste, `apps/api/test/checkout.e2e-spec.ts`.
 
-- [ ] **Tarefa 5 — Validar e consultar o webhook**
+- [x] **Tarefa 5 — Validar e consultar o webhook**
   - Cobre: CA7.
   - Teste primeiro: enviar aviso sem sessão com assinatura inválida e exigir `401`, zero consultas ao dublê e banco intacto. Com assinatura válida, consultar pelo ID do aviso e testar divergência de pedido, tentativa, valor, moeda ou recebedor. Cobrir também o aviso que chega antes da resposta da cobrança e verificar a associação pelos dados autenticados. O RED é a ausência da validação e da consulta autenticada.
   - Arquivos previstos: `apps/api/src/integrations/mercado-pago/`, `apps/api/src/modules/payments/`, `apps/api/test/payment-webhook.e2e-spec.ts`.
