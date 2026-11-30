@@ -11,7 +11,7 @@
 
 ## Tarefas
 
-- [ ] **Tarefa 1 — Abrir ou retomar o pedido**
+- [x] **Tarefa 1 — Abrir ou retomar o pedido**
   - Cobre: CA1, criação e retomada.
   - Teste primeiro: no PostgreSQL de teste, abrir o checkout autenticado e verificar um pedido de R$ 9,90 em BRL, equivalente a 990 centavos, persistido como Decimal. Disparar dois inícios concorrentes para a mesma conta e conferir um único pedido aberto com o mesmo ID nas respostas. Com o pedido anterior pago, iniciar outro e preservar o anterior. O RED é a ausência da rota, da persistência e da proteção contra concorrência.
   - Arquivos previstos: `apps/api/prisma/schema.prisma`, `apps/api/prisma/migrations/`, `apps/api/src/app.module.ts`, `apps/api/src/modules/payments/`, `apps/api/test/checkout.e2e-spec.ts`.
