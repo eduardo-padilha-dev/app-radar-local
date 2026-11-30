@@ -1,6 +1,6 @@
 ---
 issue: 23
-status: rascunho
+status: aprovada
 ---
 
 # US08 — Contratar e renovar o plano de acesso
