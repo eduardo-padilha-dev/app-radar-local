@@ -346,7 +346,7 @@ it.each([
 
   const paymentRequests = fetchApi.mock.calls.filter(([input]) => String(input).includes("/payments?"));
   const [replayUrl] = paymentRequests[1]!;
-  expect(new URL(String(replayUrl)).searchParams.get("resumeAfter")).toBe(previousPayment?.id ?? "none");
+  expect(new URL(String(replayUrl), window.location.origin).searchParams.get("resumeAfter")).toBe(previousPayment?.id ?? "none");
   const resent = submitPayment.mock.calls[1]?.[0];
   expect(new Headers(resent?.headers).get("Idempotency-Key")).toBe(originalKey);
   expect(JSON.parse(String(resent?.body))).toMatchObject({ token: newCard.token });
@@ -522,7 +522,7 @@ it("shows a confirmed refusal and allows a fresh attempt when refreshing a local
 
   expect(submitPayment).toHaveBeenCalledTimes(3);
   const paymentRequests = fetchApi.mock.calls.filter(([input]) => String(input).includes("/payments?"));
-  expect(new URL(String(paymentRequests[2]![0])).searchParams.get("resumeAfter")).toBe(rejected.id);
+  expect(new URL(String(paymentRequests[2]![0]), window.location.origin).searchParams.get("resumeAfter")).toBe(rejected.id);
   expect(page!.text()).toContain("Pagamento em análise");
   expect(page!.get("time").attributes("datetime")).toBe(previousExpiry);
 });
