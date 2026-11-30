@@ -29,7 +29,7 @@
 - [ ] **Tarefa 4 — Controlar a repetição de tentativas**
   - Cobre: CA4 e CA5.
   - Teste primeiro: simular envio concorrente, timeout e repetição do mesmo envio. Conferir uma única tentativa ativa, a mesma chave de idempotência em qualquer reenvio ao gateway e a validade intacta enquanto o resultado for desconhecido. Após recusa confirmada, repetir a requisição antiga e comprovar que ela não abre tentativa. Enviar uma nova tentativa deliberada no mesmo pedido e verificar novo registro e nova chave. O RED é a falta de distinção entre repetição, estado desconhecido e nova tentativa.
-  - Arquivos previstos: `apps/api/src/modules/payments/`, `apps/api/prisma/schema.prisma`, `apps/api/prisma/migrations/` se a restrição exigir ajuste, `apps/api/test/checkout.e2e-spec.ts`.
+  - Arquivos previstos: `apps/api/src/integrations/mercado-pago/mercado-pago.service.ts`, `apps/api/src/modules/payments/`, `apps/api/prisma/schema.prisma`, `apps/api/prisma/migrations/` se a restrição exigir ajuste, `apps/api/test/checkout.e2e-spec.ts`.
 
 - [ ] **Tarefa 5 — Validar e consultar o webhook**
   - Cobre: CA7.
