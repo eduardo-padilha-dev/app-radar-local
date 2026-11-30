@@ -14,3 +14,8 @@ export class CheckoutOrder {
   @ApiProperty({ enum: OrderStatus })
   status!: OrderStatus;
 }
+
+export class CheckoutOrderDetails extends CheckoutOrder {
+  @ApiProperty({ type: String, format: 'date-time', nullable: true })
+  accessExpiresAt!: string | null;
+}

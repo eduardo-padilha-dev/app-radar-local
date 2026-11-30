@@ -1,7 +1,11 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, NotFoundException } from '@nestjs/common';
+import type { Order } from '../../../generated/prisma/client.js';
 import { OrderStatus } from '../../../generated/prisma/enums.js';
 import { PrismaService } from '../../database/prisma.service.js';
-import type { CheckoutOrder } from './dto/checkout-order.dto.js';
+import type {
+  CheckoutOrder,
+  CheckoutOrderDetails,
+} from './dto/checkout-order.dto.js';
 
 const sandboxPlanAmount = '9.90';
 const sandboxPlanCurrency = 'BRL';
@@ -35,6 +39,26 @@ export class CheckoutService {
       { isolationLevel: 'ReadCommitted' },
     );
 
+    return this.toCheckoutOrder(order);
+  }
+
+  async getOwnedOrder(
+    id: string,
+    userId: string,
+  ): Promise<CheckoutOrderDetails> {
+    const order = await this.prisma.order.findUnique({
+      where: { id, userId },
+      include: { user: { select: { accessExpiresAt: true } } },
+    });
+    if (!order) throw new NotFoundException();
+
+    return {
+      ...this.toCheckoutOrder(order),
+      accessExpiresAt: order.user.accessExpiresAt?.toISOString() ?? null,
+    };
+  }
+
+  private toCheckoutOrder(order: Order) {
     return {
       id: order.id,
       amount: order.amount.toFixed(2),

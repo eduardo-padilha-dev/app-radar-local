@@ -1,19 +1,25 @@
 import {
   Controller,
   ForbiddenException,
+  Get,
   HttpCode,
   HttpStatus,
   Inject,
+  Param,
+  ParseUUIDPipe,
   Post,
   Req,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
+  ApiBadRequestResponse,
   ApiCookieAuth,
   ApiExtraModels,
   ApiForbiddenResponse,
+  ApiNotFoundResponse,
   ApiOkResponse,
   ApiOperation,
+  ApiParam,
   ApiTags,
   ApiUnauthorizedResponse,
   getSchemaPath,
@@ -24,7 +30,10 @@ import {
   type AuthenticatedRequest,
 } from '../auth/auth-session.guard.js';
 import { CheckoutService } from './checkout.service.js';
-import { CheckoutOrder } from './dto/checkout-order.dto.js';
+import {
+  CheckoutOrder,
+  CheckoutOrderDetails,
+} from './dto/checkout-order.dto.js';
 
 @ApiTags('checkout')
 @Controller('checkout')
@@ -56,5 +65,31 @@ export class CheckoutController {
     if (req.headers.origin !== origin.origin) throw new ForbiddenException();
 
     return this.checkout.startOrder(req.authenticatedUser.id);
+  }
+
+  @Get('orders/:id')
+  @RequireRole(Role.DEVELOPER)
+  @ApiCookieAuth()
+  @ApiOperation({ summary: 'Consulta um pedido da própria conta' })
+  @ApiParam({ name: 'id', schema: { type: 'string', format: 'uuid' } })
+  @ApiExtraModels(CheckoutOrderDetails)
+  @ApiOkResponse({
+    schema: {
+      type: 'object',
+      required: ['data'],
+      properties: {
+        data: { $ref: getSchemaPath(CheckoutOrderDetails) },
+      },
+    },
+  })
+  @ApiBadRequestResponse({ description: 'UUID de pedido inválido.' })
+  @ApiUnauthorizedResponse({ description: 'Sessão ausente ou inválida.' })
+  @ApiForbiddenResponse({ description: 'Papel não autorizado.' })
+  @ApiNotFoundResponse({ description: 'Pedido não encontrado.' })
+  orderDetails(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Req() req: AuthenticatedRequest,
+  ): Promise<CheckoutOrderDetails> {
+    return this.checkout.getOwnedOrder(id, req.authenticatedUser.id);
   }
 }

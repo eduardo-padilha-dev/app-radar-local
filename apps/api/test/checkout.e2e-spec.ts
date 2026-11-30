@@ -1,4 +1,5 @@
 import type { INestApplication } from '@nestjs/common';
+import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import { randomUUID } from 'node:crypto';
 import request from 'supertest';
@@ -6,6 +7,7 @@ import type { App } from 'supertest/types.js';
 import { AppModule } from '../src/app.module.js';
 import { configureApp } from '../src/common/configure-app.js';
 import { PrismaService } from '../src/database/prisma.service.js';
+import { SESSION_COOKIE } from '../src/modules/auth/auth-session.guard.js';
 import { PasswordHasher } from '../src/modules/auth/password-hasher.js';
 import { requireTestDatabaseUrl } from './setup-database.js';
 
@@ -66,14 +68,21 @@ describe('checkout orders (e2e)', () => {
       },
     });
     userIds.push(id);
+    return { id, email, cookie: await signIn(email) };
+  }
 
+  async function signIn(email: string): Promise<string> {
     const response = await request(app.getHttpServer())
       .post('/auth/login')
       .set('Origin', origin)
       .send({ email, password })
       .expect(200);
-    const cookie: string = response.headers['set-cookie'][0].split(';')[0];
-    return { id, cookie };
+    return response.headers['set-cookie'][0].split(';')[0];
+  }
+
+  function getOrder(id: string, cookie?: string) {
+    const query = request(app.getHttpServer()).get(`/checkout/orders/${id}`);
+    return cookie ? query.set('Cookie', cookie) : query;
   }
 
   function startOrder(cookie: string, requestOrigin = origin) {
@@ -175,5 +184,79 @@ describe('checkout orders (e2e)', () => {
     await startOrder(developer.cookie, 'https://other.example').expect(403);
     expect(await storedOrders(developer.id)).toStrictEqual([]);
     expect(await storedOrders(admin.id)).toStrictEqual([]);
+  });
+
+  it('returns the recorded order and the account validity to its owner', async () => {
+    const account = await login();
+    const opened = await startOrder(account.cookie).expect(200);
+    const id: string = opened.body.data.id;
+
+    await getOrder(id, account.cookie).expect(200, {
+      data: { ...opened.body.data, accessExpiresAt: null },
+    });
+  });
+
+  it('requires a developer session to read an order and validates its ID', async () => {
+    const account = await login();
+    const admin = await login('ADMIN');
+    const opened = await startOrder(account.cookie).expect(200);
+    const id: string = opened.body.data.id;
+
+    await getOrder(id).expect(401);
+    await getOrder(id, admin.cookie).expect(403);
+    await getOrder('invalid-id', account.cookie).expect(400);
+  });
+
+  it('returns the same response for an order owned by another account and an unknown order', async () => {
+    const account = await login();
+    const otherAccount = await login();
+    const opened = await startOrder(account.cookie).expect(200);
+    const id: string = opened.body.data.id;
+
+    const missing = await getOrder(randomUUID(), otherAccount.cookie).expect(
+      404,
+    );
+    const otherOrder = await getOrder(id, otherAccount.cookie).expect(404);
+    expect(otherOrder.body).toStrictEqual(missing.body);
+    expect(otherOrder.body).not.toHaveProperty('data');
+  });
+
+  it('preserves the order and validity after the session expires', async () => {
+    const account = await login();
+    const accessExpiresAt = new Date('2040-06-15T12:00:00.000Z');
+    await prisma.user.update({
+      where: { id: account.id },
+      data: { accessExpiresAt },
+    });
+    const opened = await startOrder(account.cookie).expect(200);
+    const id: string = opened.body.data.id;
+    const beforeExpiry = await prisma.order.findUniqueOrThrow({
+      where: { id },
+    });
+    const token = account.cookie.slice(SESSION_COOKIE.length + 1);
+    const { sid } = app.get(JwtService).decode<{ sid: string }>(token);
+
+    await prisma.authSession.update({
+      where: { id: sid },
+      data: { expiresAt: new Date(0) },
+    });
+    await getOrder(id, account.cookie).expect(401);
+
+    const newCookie = await signIn(account.email);
+    expect(newCookie).not.toBe(account.cookie);
+    await getOrder(id, newCookie).expect(200, {
+      data: {
+        ...opened.body.data,
+        accessExpiresAt: accessExpiresAt.toISOString(),
+      },
+    });
+    expect(
+      await prisma.order.findMany({ where: { userId: account.id } }),
+    ).toEqual([beforeExpiry]);
+    const owner = await prisma.user.findUniqueOrThrow({
+      where: { id: account.id },
+      select: { accessExpiresAt: true },
+    });
+    expect(owner.accessExpiresAt).toEqual(accessExpiresAt);
   });
 });

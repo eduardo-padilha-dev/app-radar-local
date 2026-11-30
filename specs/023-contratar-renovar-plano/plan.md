@@ -16,7 +16,7 @@
   - Teste primeiro: no PostgreSQL de teste, abrir o checkout autenticado e verificar um pedido de R$ 9,90 em BRL, equivalente a 990 centavos, persistido como Decimal. Disparar dois inícios concorrentes para a mesma conta e conferir um único pedido aberto com o mesmo ID nas respostas. Com o pedido anterior pago, iniciar outro e preservar o anterior. O RED é a ausência da rota, da persistência e da proteção contra concorrência.
   - Arquivos previstos: `apps/api/prisma/schema.prisma`, `apps/api/prisma/migrations/`, `apps/api/src/app.module.ts`, `apps/api/src/modules/payments/`, `apps/api/test/checkout.e2e-spec.ts`.
 
-- [ ] **Tarefa 2 — Consultar o próprio pedido**
+- [x] **Tarefa 2 — Consultar o próprio pedido**
   - Cobre: CA2, consulta, e CA6, preservação e consulta após nova sessão.
   - Teste primeiro: consultar o pedido com a sessão do dono, exigir `401` sem sessão ou com sessão expirada e recusar outra conta sem revelar o pedido. Fazer novo login do dono e recuperar o mesmo ID e a validade registrada. O RED é a ausência da consulta privada.
   - Arquivos previstos: `apps/api/src/modules/payments/`, `apps/api/test/checkout.e2e-spec.ts`.
