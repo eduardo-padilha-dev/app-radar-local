@@ -51,4 +51,9 @@
   - Teste primeiro: executar a suíte de integração com banco limpo e sem credenciais reais, incluindo assinatura válida e inválida, confirmação após análise, repetição e aviso fora de ordem. Verificar que a configuração de exemplo declara as três variáveis com valores vazios. Realizar a demonstração manual com `APRO`, `OTHE` e `CONT`. Verificar a entrega real pelo túnel ou registrar a demonstração do webhook para a Atividade 15 caso o túnel não funcione. O RED inicial é a ausência da configuração documentada e de um fluxo verificável pelos três resultados em sandbox.
   - Arquivos previstos: `apps/api/.env.example`, `apps/api/test/payment-webhook.e2e-spec.ts`, `README.md`, `.github/workflows/ci.yml` se o job precisar de configuração adicional para o dublê.
 
+- [x] **Tarefa 9 — Retomar o envio do pagamento após recarregar a página**
+  - Cobre: CA4, repetição da mesma tentativa, e CA6, retomada do pedido.
+  - Teste primeiro: com dublês da API e do Brick, simular perda de conexão antes de o POST chegar à API, recarregar a página e recuperar o mesmo pedido. Verificar que o checkout permite informar os dados novamente e usa o identificador original no reenvio, preservando a validade enquanto o resultado for desconhecido. Cobrir também a tentativa local pendente sem confirmação do gateway e verificar que o reenvio reutiliza a chave de idempotência no provedor. O RED é a retomada presa na consulta, sem opção de reenviar.
+  - Arquivos previstos: `apps/web/src/features/payments/`, `apps/api/src/modules/payments/` e `apps/api/test/checkout.e2e-spec.ts` se a recuperação exigir ajuste no contrato da consulta.
+
 ## Critérios sem tarefa

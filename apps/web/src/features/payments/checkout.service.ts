@@ -15,6 +15,10 @@ export interface CheckoutPayment {
 export interface CheckoutOrderDetails extends CheckoutOrder {
   accessExpiresAt: string | null;
   latestPayment: CheckoutPayment | null;
+  pendingSubmission?: {
+    id: string | null;
+    state: "LOCAL" | "DISPATCHING" | "AT_GATEWAY";
+  };
 }
 
 export interface CheckoutConfiguration {
@@ -46,8 +50,10 @@ export function submitCheckoutPayment(
   id: string,
   submissionId: string,
   payment: CheckoutPaymentInput,
+  previousPaymentId: string | undefined,
 ): Promise<CheckoutPayment> {
-  return post("/checkout/orders/" + encodeURIComponent(id) + "/payments", payment, {
+  const query = new URLSearchParams({ resumeAfter: previousPaymentId ?? "none" });
+  return post("/checkout/orders/" + encodeURIComponent(id) + "/payments?" + query, payment, {
     ...credentials,
     headers: { "Idempotency-Key": submissionId },
   });

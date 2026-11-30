@@ -378,7 +378,10 @@ describe('checkout orders (e2e)', () => {
       });
     });
 
+    const submissionId = randomUUID();
     const response = await payOrder(id, account.cookie)
+      .set('Idempotency-Key', submissionId)
+      .query({ resumeAfter: 'none' })
       .send(cardPayment)
       .expect(201);
 
@@ -395,6 +398,7 @@ describe('checkout orders (e2e)', () => {
         amount: '11.47',
         accessExpiresAt: null,
         latestPayment: response.body.data,
+        pendingSubmission: { id: submissionId, state: 'AT_GATEWAY' },
       },
     });
   });
@@ -634,6 +638,14 @@ describe('checkout orders (e2e)', () => {
           data: { id: attempt.id, status: 'PENDING' },
         });
       await payOrder(id, account.cookie).send(cardPayment).expect(409);
+      await getOrder(id, account.cookie).expect(200, {
+        data: {
+          ...opened.body.data,
+          accessExpiresAt: accessExpiresAt.toISOString(),
+          latestPayment: { id: attempt.id, status: 'PENDING' },
+          pendingSubmission: { id: submissionId, state: 'DISPATCHING' },
+        },
+      });
     } finally {
       gatewayTimeout.resolve();
       await first;
@@ -651,6 +663,7 @@ describe('checkout orders (e2e)', () => {
         ...opened.body.data,
         accessExpiresAt: accessExpiresAt.toISOString(),
         latestPayment: { id: attempt.id, status: 'PENDING' },
+        pendingSubmission: { id: submissionId, state: 'LOCAL' },
       },
     });
 
@@ -710,8 +723,38 @@ describe('checkout orders (e2e)', () => {
         ...opened.body.data,
         accessExpiresAt: accessExpiresAt.toISOString(),
         latestPayment: expectedPayment.data,
+        pendingSubmission: { id: submissionId, state: 'AT_GATEWAY' },
       },
     });
+  });
+
+  it('rejects re-entry when another client advanced the order', async () => {
+    const account = await login();
+    const opened = await startOrder(account.cookie).expect(200);
+    const id: string = opened.body.data.id;
+    const interruptedSubmissionId = randomUUID();
+
+    gateway.mockResolvedValueOnce(
+      Response.json({ id: 927160612, status: 'rejected' }),
+    );
+    const competing = await payOrder(id, account.cookie)
+      .send(cardPayment)
+      .expect(201);
+    expect(competing.body.data.status).toBe('REJECTED');
+
+    await payOrder(id, account.cookie)
+      .query({ resumeAfter: 'none' })
+      .set('Idempotency-Key', interruptedSubmissionId)
+      .send(cardPayment)
+      .expect(409);
+
+    expect(await storedPayments(id)).toEqual([
+      expect.objectContaining({
+        id: competing.body.data.id,
+        status: 'REJECTED',
+      }),
+    ]);
+    expect(gateway).toHaveBeenCalledTimes(1);
   });
 
   it('resends an unresolved attempt persisted before the gateway call', async () => {
@@ -728,13 +771,22 @@ describe('checkout orders (e2e)', () => {
         currency: 'BRL',
       },
     });
+    await getOrder(id, account.cookie).expect(200, {
+      data: {
+        ...opened.body.data,
+        accessExpiresAt: null,
+        latestPayment: { id: attempt.id, status: 'PENDING' },
+        pendingSubmission: { id: submissionId, state: 'LOCAL' },
+      },
+    });
     gateway.mockResolvedValueOnce(
       Response.json({ id: 927160608, status: 'rejected' }),
     );
 
     await payOrder(id, account.cookie)
+      .query({ resumeAfter: 'none' })
       .set('Idempotency-Key', submissionId)
-      .send(cardPayment)
+      .send({ ...cardPayment, token: 'checkout-fresh-token' })
       .expect(201, { data: { id: attempt.id, status: 'REJECTED' } });
 
     expect(gateway).toHaveBeenCalledTimes(1);
@@ -987,7 +1039,10 @@ describe('checkout orders (e2e)', () => {
       .expect(201, refusal.body);
     expect(gateway).toHaveBeenCalledTimes(1);
 
-    const next = await payOrder(id, account.cookie).send(retry).expect(201);
+    const next = await payOrder(id, account.cookie)
+      .query({ resumeAfter: refusedAttemptId })
+      .send(retry)
+      .expect(201);
     const nextAttemptId: string = next.body.data.id;
     expect(nextAttemptId).not.toBe(refusedAttemptId);
     expect(next.body.data.status).toBe('PENDING');
@@ -1036,6 +1091,7 @@ describe('checkout orders (e2e)', () => {
         ...opened.body.data,
         accessExpiresAt: null,
         latestPayment: { id: legacy.id, status: 'PENDING' },
+        pendingSubmission: { id: null, state: 'LOCAL' },
       },
     });
     expect(await storedPayments(id)).toHaveLength(1);

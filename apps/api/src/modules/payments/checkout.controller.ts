@@ -11,6 +11,7 @@ import {
   Param,
   ParseUUIDPipe,
   Post,
+  Query,
   Req,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -27,6 +28,7 @@ import {
   ApiOkResponse,
   ApiOperation,
   ApiParam,
+  ApiQuery,
   ApiServiceUnavailableResponse,
   ApiTags,
   ApiUnauthorizedResponse,
@@ -138,6 +140,13 @@ export class CheckoutController {
     schema: { type: 'string', format: 'uuid' },
     description: 'UUID v4 gerado pelo cliente e reutilizado no mesmo envio.',
   })
+  @ApiQuery({
+    name: 'resumeAfter',
+    required: false,
+    type: String,
+    description:
+      'Última tentativa conhecida antes do envio original, ou none se não havia tentativa.',
+  })
   @ApiParam({ name: 'id', schema: { type: 'string', format: 'uuid' } })
   @ApiExtraModels(CheckoutPayment)
   @ApiCreatedResponse({
@@ -167,16 +176,25 @@ export class CheckoutController {
     @Req() req: AuthenticatedRequest,
     @Body() input: SubmitCheckoutPayment,
     @Headers('idempotency-key') idempotencyKey: string | undefined,
+    @Query('resumeAfter') resumeAfter: string | undefined,
   ): Promise<CheckoutPayment> {
     this.assertWebOrigin(req);
     if (!idempotencyKey || !isUUID(idempotencyKey, '4')) {
       throw new BadRequestException('Idempotency-Key deve ser um UUID v4.');
+    }
+    if (
+      resumeAfter !== undefined &&
+      resumeAfter !== 'none' &&
+      !isUUID(resumeAfter)
+    ) {
+      throw new BadRequestException('resumeAfter deve ser um UUID ou none.');
     }
     return this.checkout.submitPayment(
       id,
       req.authenticatedUser.id,
       idempotencyKey,
       input,
+      resumeAfter === 'none' ? null : resumeAfter?.toLowerCase(),
     );
   }
 

@@ -7,10 +7,13 @@ import { useCheckout } from "./useCheckout";
 const props = defineProps<{ accountId: string; resumeOnly: boolean }>();
 const {
   order, busy, loading, sending, orderFailure, paymentFailure, showForm, canResend,
-  sessionUnavailable, checkSession, configuration, submitPayment, resendPayment, retryDeclinedPayment,
-  startOrder, consultOrder, retryLoading,
+  sessionUnavailable, canRecover, canRetryDecline, checkSession, configuration, submitPayment,
+  resendPayment, retryDeclinedPayment, startOrder, consultOrder, retryLoading,
 } = useCheckout(props.accountId, props.resumeOnly);
 
+const gatewayPending = computed(() =>
+  order.value?.latestPayment?.status === "PENDING" && order.value.pendingSubmission?.state === "AT_GATEWAY",
+);
 const expiryFormat = new Intl.DateTimeFormat("pt-BR", { dateStyle: "long", timeStyle: "short" });
 const price = computed(() => {
   if (!order.value) return "";
@@ -50,8 +53,8 @@ const price = computed(() => {
       <div role="status">
         <p v-if="sending">Enviando pagamento…</p>
         <p v-else-if="order.status === 'PAID'">Pedido pago</p>
-        <p v-else-if="order.latestPayment?.status === 'PENDING'">Pagamento em análise</p>
-        <p v-else-if="paymentFailure === 'unconfirmed'">Ainda não foi possível confirmar o envio.</p>
+        <p v-else-if="gatewayPending">Pagamento em análise</p>
+        <p v-else-if="paymentFailure === 'unconfirmed' || order.pendingSubmission">Ainda não foi possível confirmar o envio.</p>
         <p v-else-if="order.latestPayment?.status === 'APPROVED'">Pagamento aprovado. Consulte a validade atualizada.</p>
         <p v-else-if="order.latestPayment?.status === 'REJECTED'">Pagamento recusado</p>
       </div>
@@ -59,7 +62,13 @@ const price = computed(() => {
       <p v-if="orderFailure" role="alert">Não foi possível consultar a situação do pedido.</p>
       <p v-else-if="paymentFailure === 'invalid'" role="alert">Confira os dados do pagamento.</p>
       <p v-else-if="paymentFailure === 'unavailable'" role="alert">Não foi possível enviar o pagamento.</p>
+      <p v-else-if="paymentFailure === 'storage-unavailable'" role="alert">
+        Não foi possível guardar a tentativa. Permita o armazenamento do navegador ou libere espaço e tente novamente.
+      </p>
 
+      <p v-if="canRecover && showForm && paymentFailure === 'unconfirmed'">
+        Informe os dados do cartão novamente para reenviar o mesmo pagamento.
+      </p>
       <CardPaymentForm
         v-if="showForm"
         :key="order.id"
@@ -87,7 +96,7 @@ const price = computed(() => {
           Reenviar pagamento
         </button>
         <button
-          v-else-if="order.latestPayment?.status === 'REJECTED' && paymentFailure !== 'unconfirmed' && !showForm && !orderFailure"
+          v-else-if="canRetryDecline && !showForm"
           type="button"
           :disabled="busy"
           @click="retryDeclinedPayment"
@@ -95,7 +104,7 @@ const price = computed(() => {
           Tentar novamente
         </button>
         <button
-          v-if="!showForm && order.status !== 'PAID'"
+          v-if="(!showForm || canRecover || orderFailure || paymentFailure === 'storage-unavailable') && order.status !== 'PAID'"
           type="button"
           :disabled="busy"
           @click="consultOrder"

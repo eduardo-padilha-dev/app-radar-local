@@ -14,22 +14,18 @@ import {
 interface SubmissionMetadata {
   id: string;
   previousPaymentId?: string;
-  paymentId?: string;
 }
 
-interface Submission {
-  id: string;
-  payment: CheckoutPaymentInput;
-}
-
-type PaymentFailure = "unconfirmed" | "invalid" | "unavailable";
+type PaymentFailure = "unconfirmed" | "invalid" | "unavailable" | "storage-unavailable";
+type OrderFailure = "unavailable" | "after-confirmed-decline";
+type StorageArea = "localStorage" | "sessionStorage";
 
 export function useCheckout(accountId: string, resumeOnly: boolean) {
   const router = useRouter();
   const storageKey = "radar.checkout.order." + accountId;
   let orderId = readStorage(storageKey);
-  let submission = orderId ? readSubmission(submissionKey(orderId)) : undefined;
-  const replay = shallowRef<Submission>();
+  const submission = shallowRef(orderId ? readSavedSubmission(orderId) : undefined);
+  const replay = shallowRef<CheckoutPaymentInput>();
   let active = true;
 
   const order = shallowRef<CheckoutOrderDetails>();
@@ -37,22 +33,34 @@ export function useCheckout(accountId: string, resumeOnly: boolean) {
   const checkingSession = ref(false);
   const sessionUnavailable = ref(false);
   const sending = ref(false);
-  const orderFailure = ref(false);
-  const paymentFailure = ref<PaymentFailure | undefined>(submission ? "unconfirmed" : undefined);
+  const orderFailure = ref<OrderFailure>();
+  const paymentFailure = ref<PaymentFailure | undefined>(submission.value ? "unconfirmed" : undefined);
   const retryingDecline = ref(false);
 
   const busy = computed(() => loading.value || sending.value || checkingSession.value);
-  const canResend = computed(() => !!replay.value);
-  const showForm = computed(() => {
+  const canPay = computed(() =>
+    order.value?.status === "OPEN" &&
+    orderFailure.value !== "unavailable" &&
+    !sessionUnavailable.value,
+  );
+  const canRetryDecline = computed(() =>
+    canPay.value && !submission.value && !order.value?.pendingSubmission &&
+    order.value?.latestPayment?.status === "REJECTED",
+  );
+  const canRecover = computed(() => {
     const current = order.value;
-    return (
-      current?.status === "OPEN" &&
-      !orderFailure.value &&
-      !sessionUnavailable.value &&
-      paymentFailure.value !== "unconfirmed" &&
-      (!current.latestPayment ||
-        (current.latestPayment.status === "REJECTED" && retryingDecline.value))
-    );
+    const saved = submission.value;
+    if (!current || !saved || !canPay.value) return false;
+    const pending = current.pendingSubmission;
+    if (pending) return pending.id === saved.id && pending.state === "LOCAL";
+    return current.latestPayment?.id === saved.previousPaymentId;
+  });
+  const canResend = computed(() => canRecover.value && !!replay.value);
+  const showForm = computed(() => {
+    if (!canPay.value) return false;
+    if (submission.value) return canRecover.value && !replay.value;
+    const payment = order.value?.latestPayment;
+    return !payment || (canRetryDecline.value && retryingDecline.value);
   });
 
   function isActive() {
@@ -68,14 +76,28 @@ export function useCheckout(accountId: string, resumeOnly: boolean) {
     return storageKey + ".submission." + id;
   }
 
-  function saveSubmission(metadata: SubmissionMetadata) {
-    submission = metadata;
-    if (orderId) writeStorage(submissionKey(orderId), JSON.stringify(metadata));
+  function readSavedSubmission(id: string) {
+    const key = submissionKey(id);
+    // Prefer the original tab's submission over the shared fallback.
+    return readSubmission(key, "sessionStorage") ?? readSubmission(key, "localStorage");
+  }
+
+  function persistSubmission(id: string, metadata: SubmissionMetadata) {
+    const key = submissionKey(id);
+    const stored = JSON.stringify(metadata);
+    if (!writeStorage(key, stored, "sessionStorage")) return false;
+    writeStorage(key, stored);
+    return true;
   }
 
   function clearSubmission() {
-    if (submission && orderId) writeStorage(submissionKey(orderId), undefined);
-    submission = undefined;
+    if (submission.value && orderId) {
+      const key = submissionKey(orderId);
+      for (const area of ["sessionStorage", "localStorage"] as const) {
+        if (readSubmission(key, area)?.id === submission.value.id) writeStorage(key, undefined, area);
+      }
+    }
+    submission.value = undefined;
     replay.value = undefined;
     paymentFailure.value = undefined;
   }
@@ -111,22 +133,28 @@ export function useCheckout(accountId: string, resumeOnly: boolean) {
       retryingDecline.value = false;
     }
     order.value = current;
-    const payment = current.latestPayment;
-    if (current.status === "PAID") {
-      clearSubmission();
+    const saved = submission.value;
+    const pending = current.pendingSubmission;
+    if (pending?.state === "LOCAL" && pending.id && pending.id !== saved?.id) {
+      replay.value = undefined;
+      const metadata = { id: pending.id };
+      submission.value = metadata;
+      persistSubmission(id, metadata);
+      paymentFailure.value = "unconfirmed";
     } else if (
-      submission && payment && payment.id !== submission.previousPaymentId &&
-      (!submission.paymentId || payment.id === submission.paymentId)
+      current.status === "PAID" ||
+      (saved && current.latestPayment?.id !== saved.previousPaymentId && pending?.id !== saved.id)
     ) {
-      if (payment.status === "REJECTED") clearSubmission();
-      else if (!submission.paymentId) saveSubmission({ ...submission, paymentId: payment.id });
+      clearSubmission();
+    } else if (pending?.state === "AT_GATEWAY") {
+      replay.value = undefined;
     }
   }
 
   async function loadOrder(startNew: boolean) {
     if (!isActive() || busy.value) return;
     loading.value = true;
-    orderFailure.value = false;
+    orderFailure.value = undefined;
     try {
       if (startNew) {
         if (!await verifyAccount()) return;
@@ -134,9 +162,9 @@ export function useCheckout(accountId: string, resumeOnly: boolean) {
         if (!isActive() || !await verifyAccount()) return;
         if (started.id !== orderId) {
           order.value = undefined;
-          submission = readSubmission(submissionKey(started.id));
+          submission.value = readSavedSubmission(started.id);
           replay.value = undefined;
-          paymentFailure.value = submission ? "unconfirmed" : undefined;
+          paymentFailure.value = submission.value ? "unconfirmed" : undefined;
           retryingDecline.value = false;
         }
         saveOrder(started.id);
@@ -149,7 +177,7 @@ export function useCheckout(accountId: string, resumeOnly: boolean) {
         clearSubmission();
         saveOrder(undefined);
       } else {
-        orderFailure.value = true;
+        orderFailure.value = "unavailable";
       }
     } finally {
       loading.value = false;
@@ -183,44 +211,64 @@ export function useCheckout(accountId: string, resumeOnly: boolean) {
   }
 
   function retryDeclinedPayment() {
-    if (submission || busy.value || orderFailure.value || sessionUnavailable.value) return;
+    if (busy.value || !canRetryDecline.value) return;
     retryingDecline.value = true;
   }
 
-  async function send(id: string, request: Submission) {
+  async function send(
+    id: string,
+    metadata: SubmissionMetadata,
+    payment: CheckoutPaymentInput,
+    recovering: boolean,
+  ) {
     sending.value = true;
-    if (!replay.value) paymentFailure.value = undefined;
+    paymentFailure.value = undefined;
+    orderFailure.value = undefined;
     try {
-      await sendPayment(id, request);
+      const status = await sendPayment(id, metadata, payment, recovering);
       if (!isActive()) return;
       try {
         await refreshOrder(id);
       } catch (error) {
-        if (isActive() && !await handleUnauthorized(error)) orderFailure.value = true;
+        if (isActive() && !await handleUnauthorized(error)) {
+          const temporaryFailure = !(error instanceof HttpError) || error.statusCode >= 500;
+          orderFailure.value =
+            status === "REJECTED" && temporaryFailure ? "after-confirmed-decline" : "unavailable";
+        }
       }
     } finally {
       sending.value = false;
     }
   }
 
-  async function sendPayment(id: string, request: Submission) {
+  async function sendPayment(
+    id: string,
+    metadata: SubmissionMetadata,
+    payment: CheckoutPaymentInput,
+    recovering: boolean,
+  ) {
     try {
-      const payment = await submitCheckoutPayment(id, request.id, request.payment);
+      const result = await submitCheckoutPayment(id, metadata.id, payment, metadata.previousPaymentId);
       if (!isActive()) return;
-      if (payment.status === "PENDING" && submission) {
-        saveSubmission({ ...submission, paymentId: payment.id });
-        paymentFailure.value = "unconfirmed";
-      } else {
-        clearSubmission();
+      replay.value = undefined;
+      if (result.status === "PENDING") paymentFailure.value = "unconfirmed";
+      else clearSubmission();
+      if (result.status !== "PENDING" && order.value) {
+        order.value = { ...order.value, latestPayment: result, pendingSubmission: undefined };
       }
       retryingDecline.value = false;
-      if (order.value) order.value = { ...order.value, latestPayment: payment };
+      return result.status;
     } catch (error) {
-      if (!isActive()) return;
+      if (!isActive() || await handleUnauthorized(error)) return;
       const statusCode = error instanceof HttpError ? error.statusCode : undefined;
-      if (!replay.value && statusCode && [400, 401, 403, 404, 409].includes(statusCode)) {
+      if (statusCode === 409) {
         clearSubmission();
-        if (await handleUnauthorized(error)) return;
+        retryingDecline.value = false;
+        return;
+      }
+      if (statusCode && [400, 403, 404].includes(statusCode)) {
+        replay.value = undefined;
+        if (!recovering) clearSubmission();
         if (statusCode === 400) {
           paymentFailure.value = "invalid";
           throw new Error("Dados de pagamento inválidos.");
@@ -228,24 +276,34 @@ export function useCheckout(accountId: string, resumeOnly: boolean) {
         paymentFailure.value = "unavailable";
         return;
       }
-      if (await handleUnauthorized(error)) return;
-      replay.value = request;
+      replay.value = payment;
       paymentFailure.value = "unconfirmed";
       throw new Error("Envio de pagamento sem confirmação.");
     }
   }
 
   async function submitPayment(payment: CheckoutPaymentInput) {
-    if (submission || !isActive() || busy.value || !showForm.value || !order.value) return;
-    const id = crypto.randomUUID();
+    if (!isActive() || busy.value || !showForm.value || !order.value) return;
+    const saved = submission.value;
     // Only tracking identifiers survive a reload. The replay payload stays in memory.
-    saveSubmission({ id, previousPaymentId: order.value.latestPayment?.id });
-    await send(order.value.id, { id, payment });
+    const metadata = saved ?? {
+      id: crypto.randomUUID(),
+      previousPaymentId: order.value.latestPayment?.id,
+    };
+    const { id, pendingSubmission } = order.value;
+    const registered = pendingSubmission?.state === "LOCAL" && pendingSubmission.id === metadata.id;
+    const storedInTab = saved && readSubmission(submissionKey(id), "sessionStorage")?.id === saved.id;
+    if (!registered && !storedInTab && !persistSubmission(id, metadata)) {
+      paymentFailure.value = "storage-unavailable";
+      throw new Error("Armazenamento do navegador indisponível.");
+    }
+    submission.value = metadata;
+    await send(id, metadata, payment, !!saved);
   }
 
   async function resendPayment() {
-    if (!isActive() || busy.value || sessionUnavailable.value || !orderId || !replay.value) return;
-    await send(orderId, replay.value).catch(() => undefined);
+    if (!isActive() || busy.value || !canResend.value || !orderId || !submission.value || !replay.value) return;
+    await send(orderId, submission.value, replay.value, true).catch(() => undefined);
   }
 
   onMounted(() => {
@@ -260,42 +318,42 @@ export function useCheckout(accountId: string, resumeOnly: boolean) {
 
   return {
     order, busy, loading, sending, orderFailure, paymentFailure, showForm, canResend,
-    sessionUnavailable, checkSession, configuration, submitPayment, resendPayment, retryDeclinedPayment,
-    startOrder: () => loadOrder(true),
+    sessionUnavailable, canRecover, canRetryDecline, checkSession, configuration, submitPayment,
+    resendPayment, retryDeclinedPayment, startOrder: () => loadOrder(true),
     consultOrder: () => loadOrder(false),
     retryLoading: () => loadOrder(!orderId),
   };
 }
 
-function readStorage(key: string) {
+function readStorage(key: string, area: StorageArea = "localStorage") {
   try {
-    return window.localStorage.getItem(key) ?? undefined;
+    return window[area].getItem(key) ?? undefined;
   } catch {
     return undefined;
   }
 }
 
-function readSubmission(key: string): SubmissionMetadata | undefined {
+function readSubmission(key: string, area: StorageArea): SubmissionMetadata | undefined {
   try {
-    const stored = readStorage(key);
+    const stored = readStorage(key, area);
     if (!stored) return undefined;
-    const { id, previousPaymentId, paymentId } = JSON.parse(stored);
+    const { id, previousPaymentId } = JSON.parse(stored);
     if (typeof id !== "string") return undefined;
     return {
       id,
       previousPaymentId: typeof previousPaymentId === "string" ? previousPaymentId : undefined,
-      paymentId: typeof paymentId === "string" ? paymentId : undefined,
     };
   } catch {
     return undefined;
   }
 }
 
-function writeStorage(key: string, value: string | undefined) {
+function writeStorage(key: string, value: string | undefined, area: StorageArea = "localStorage") {
   try {
-    if (value === undefined) window.localStorage.removeItem(key);
-    else window.localStorage.setItem(key, value);
+    if (value === undefined) window[area].removeItem(key);
+    else window[area].setItem(key, value);
+    return true;
   } catch {
-    // Checkout remains usable when browser storage is blocked.
+    return false;
   }
 }

@@ -1,4 +1,4 @@
-import { ApiProperty } from '@nestjs/swagger';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { OrderStatus } from '../../../../generated/prisma/enums.js';
 import { CheckoutPayment } from './checkout-payment.dto.js';
 
@@ -16,10 +16,23 @@ export class CheckoutOrder {
   status!: OrderStatus;
 }
 
+const pendingSubmissionStates = ['LOCAL', 'DISPATCHING', 'AT_GATEWAY'] as const;
+
+class PendingCheckoutSubmission {
+  @ApiProperty({ type: String, format: 'uuid', nullable: true })
+  id!: string | null;
+
+  @ApiProperty({ enum: pendingSubmissionStates })
+  state!: (typeof pendingSubmissionStates)[number];
+}
+
 export class CheckoutOrderDetails extends CheckoutOrder {
   @ApiProperty({ type: String, format: 'date-time', nullable: true })
   accessExpiresAt!: string | null;
 
   @ApiProperty({ type: CheckoutPayment, nullable: true })
   latestPayment!: CheckoutPayment | null;
+
+  @ApiPropertyOptional({ type: PendingCheckoutSubmission })
+  pendingSubmission?: PendingCheckoutSubmission;
 }

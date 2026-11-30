@@ -5,7 +5,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import type { Order } from '../../../generated/prisma/client.js';
+import type { Order, Prisma } from '../../../generated/prisma/client.js';
 import {
   OrderStatus,
   PaymentProvider,
@@ -30,6 +30,10 @@ import { PaymentResultService } from './payment-result.service.js';
 const sandboxPlanAmount = '9.90';
 const sandboxPlanCurrency = 'BRL';
 const dispatchReservationMs = paymentRequestTimeoutMs + 5_000;
+const latestPaymentFirst: Prisma.PaymentOrderByWithRelationInput[] = [
+  { createdAt: 'desc' },
+  { id: 'desc' },
+];
 
 @Injectable()
 export class CheckoutService {
@@ -73,29 +77,59 @@ export class CheckoutService {
     userId: string,
   ): Promise<CheckoutOrderDetails> {
     // Read the order, attempt and expiry from the same database snapshot.
-    const [order] = await this.prisma.$transaction(
+    const [order, [clock]] = await this.prisma.$transaction(
       [
         this.prisma.order.findUnique({
           where: { id, userId },
           include: {
             user: { select: { accessExpiresAt: true } },
             payments: {
-              orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+              orderBy: latestPaymentFirst,
               take: 1,
-              select: { id: true, status: true },
+              select: {
+                id: true,
+                status: true,
+                submissionId: true,
+                providerPaymentId: true,
+                dispatchExpiresAt: true,
+              },
             },
           },
         }),
+        this.prisma.$queryRaw<{ now: Date }[]>`SELECT clock_timestamp() AS now`,
       ],
       { isolationLevel: 'RepeatableRead' },
     );
     if (!order) throw new NotFoundException();
 
-    return {
+    const payment = order.payments[0];
+    const details: CheckoutOrderDetails = {
       ...this.toCheckoutOrder(order),
       accessExpiresAt: order.user.accessExpiresAt?.toISOString() ?? null,
-      latestPayment: order.payments[0] ?? null,
+      latestPayment: payment
+        ? { id: payment.id, status: payment.status }
+        : null,
     };
+
+    if (
+      order.status === OrderStatus.OPEN &&
+      payment?.status === PaymentStatus.PENDING
+    ) {
+      let state: NonNullable<
+        CheckoutOrderDetails['pendingSubmission']
+      >['state'] = 'LOCAL';
+      if (payment.providerPaymentId !== null) {
+        state = 'AT_GATEWAY';
+      } else if (
+        payment.dispatchExpiresAt &&
+        payment.dispatchExpiresAt > clock.now
+      ) {
+        state = 'DISPATCHING';
+      }
+      details.pendingSubmission = { id: payment.submissionId, state };
+    }
+
+    return details;
   }
 
   async getConfiguration(userId: string): Promise<CheckoutConfiguration> {
@@ -113,6 +147,7 @@ export class CheckoutService {
     userId: string,
     submissionId: string,
     input: SubmitCheckoutPayment,
+    resumeAfter?: string | null,
   ): Promise<CheckoutPayment> {
     const { payment, dispatch } = await this.prisma.$transaction(
       async (tx) => {
@@ -137,6 +172,17 @@ export class CheckoutService {
         }
 
         if (!payment) {
+          if (resumeAfter !== undefined) {
+            // A replay may create the missing attempt only if no other attempt intervened.
+            const latest = await tx.payment.findFirst({
+              where: { orderId },
+              orderBy: latestPaymentFirst,
+              select: { id: true },
+            });
+            if ((latest?.id ?? null) !== resumeAfter)
+              throw new ConflictException();
+          }
+
           const pendingAttempt = await tx.payment.findFirst({
             where: { orderId, status: PaymentStatus.PENDING },
             select: { id: true },
