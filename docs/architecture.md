@@ -46,12 +46,14 @@ criados no setup. Nenhuma dependência direta entra sem declaração aqui.
 | Lint web | ESLint 10.x | Verificar TypeScript e Vue |
 | Banco em nuvem | Neon, São Paulo | Provedor permitido pela ficha |
 | Estabelecimentos | Geoapify Places API v2 e Place Details API v2 | Busca e armazenamento do histórico com atribuição |
-| Pagamento | Mercado Pago Checkout Pro | Compra avulsa e confirmação por webhook em ambiente de testes |
+| Pagamento | Mercado Pago Checkout Transparente, API de Pagamentos | Compra avulsa por cartão com Card Payment Brick e confirmação por webhook em sandbox |
 | E-mail | Resend API | Confirmação pelo backend; domínio verificado para usuários reais |
 
 Os provedores externos serão acessados por adaptadores no backend com `fetch`
-nativo, sem SDK obrigatório. O contrato REST do Checkout Pro será conferido na
-spec de US08, sem misturar as opções Orders e Preferences do provedor.
+nativo, sem SDK obrigatório. Na US08, o frontend usa o Card Payment Brick do
+Mercado Pago e envia o token do cartão. O backend consulta e cria pagamentos
+pela API de Pagamentos. A spec detalhará o contrato com o gateway e a validação
+do webhook.
 
 ### Dependências auxiliares previstas
 
@@ -146,9 +148,10 @@ Fontes: [NestJS 12](https://docs.nestjs.com/migration-guide),
   preço definidos no servidor. Verificar assinatura do webhook e consultar o
   pagamento autenticado no provedor; conferir pedido, valor, moeda e recebedor.
   Transação e controle atômico por pedido impedem dupla concessão, inclusive em
-  concorrência e múltiplas tentativas. Retorno do checkout não confirma pagamento.
-  Usar contas/cartões de teste na demonstração. Não guardar dados de cartão nem
-  implementar renovação automática.
+  concorrência e múltiplas tentativas. A resposta autenticada da cobrança ou a
+  consulta ao gateway após webhook assinado fundamenta a mudança de status.
+  Usar cartão de teste. Os dados do cartão são tratados pelo formulário do
+  gateway. A renovação é manual.
 - **E-mail:** adaptador em `integrations/resend`; confirmação de uso único
   associada ao endereço confirmado. Remetente com domínio verificado em produção.
   Testes simulam os provedores, sem mensagens, consultas ou cobranças reais.
@@ -164,8 +167,8 @@ Referências: [validação](https://docs.nestjs.com/techniques/validation),
 [filters](https://docs.nestjs.com/exception-filters),
 [Geoapify: armazenamento](https://www.geoapify.com/places-api/),
 [Geoapify: termos](https://www.geoapify.com/terms-and-conditions/),
-[Checkout Pro](https://www.mercadopago.com.br/developers/pt/docs/checkout-pro-orders/overview),
-[notificações](https://www.mercadopago.com.br/developers/pt/docs/checkout-pro-orders/notifications),
+[Card Payment Brick](https://www.mercadopago.com.br/developers/pt/docs/checkout-bricks/card-payment-brick/introduction),
+[envio do pagamento](https://www.mercadopago.com.br/developers/pt/docs/checkout-bricks/card-payment-brick/payment-submission),
 [Resend](https://resend.com/docs/send-with-nodejs).
 
 ### 🌐 2.2. O contrato da API
@@ -443,14 +446,16 @@ comprovar cobertura completa ou atualização. PRD ajustado com aprovação do a
 link de navegação ao Google Maps não o torna fonte dos dados.
 
 Variáveis previstas, sem valores: `DATABASE_URL`, `DIRECT_URL` quando necessária,
-`JWT_SECRET`, `GEOAPIFY_API_KEY`, `MERCADO_PAGO_ACCESS_TOKEN`,
-`MERCADO_PAGO_WEBHOOK_SECRET`, `RESEND_API_KEY`, `EMAIL_FROM`, `WEB_URL`,
-`CORS_ORIGIN` e `VITE_API_URL`. Só a última é configuração pública do web.
+`JWT_SECRET`, `GEOAPIFY_API_KEY`, `PAGAMENTO_ACCESS_TOKEN`,
+`PAGAMENTO_PUBLIC_KEY`, `PAGAMENTO_WEBHOOK_SECRET`, `RESEND_API_KEY`,
+`EMAIL_FROM`, `WEB_URL`, `CORS_ORIGIN` e `VITE_API_URL`. A API fornece a
+chave pública do pagamento ao frontend. O Access Token e o segredo do webhook
+ficam no backend.
 
 | Decisão adiada | Quando resolver |
 | :--- | :--- |
-| Preço, cotas, unidade de consumo e efeitos de filtros/falhas | PRD §9, antes de busca/contratação; dimensionar Places e Place Details |
-| Prazo de expiração do pedido e suporte para confirmação ausente | Spec US08; sair da página não cancela pedido |
+| Preço comercial, cotas, unidade de consumo e efeitos de filtros/falhas | PRD §9, antes da oferta comercial e nas histórias que aplicam as cotas. A US08 usa R$ 9,90 em sandbox. |
+| Suporte operacional para confirmação ausente | Antes da oferta comercial. Na US08 o pedido em análise pode ser consultado e não expira automaticamente. |
 | Redefinição administrativa de senha | PRD §9, antes da gestão de usuários |
 | Domínio remetente e DNS no Resend | Antes do envio para usuários reais; domínio de teste tem destinatários restritos |
 | Hospedagem da API e web | Deploy; avaliar proximidade do banco Neon |
