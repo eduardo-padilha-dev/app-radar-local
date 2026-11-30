@@ -252,7 +252,7 @@ A função é apenas de consulta; liberação do plano depende de confirmação 
 
 **Regras relacionadas:** RN12, RN13, RN15, RN16.
 
-### US11 — Gerenciar próprias sessões · `Must Have` · `M` · Status: `🟡 Ready`
+### US11 — Gerenciar próprias sessões · `Must Have` · `M` · Status: `🟢 Live`
 
 **Como** usuário cadastrado, **eu quero** consultar minhas sessões, revogar outra
 sessão ativa e remover minhas sessões encerradas **para que** eu possa controlar
