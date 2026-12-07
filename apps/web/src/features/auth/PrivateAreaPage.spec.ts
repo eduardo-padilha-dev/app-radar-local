@@ -50,8 +50,8 @@ it("renders the authenticated account’s sessions, dates, and current device", 
   });
   vi.stubGlobal("fetch", fetchMock);
 
-  await router.push("/entrar");
-  await router.push("/area-privada");
+  await router.push("/login");
+  await router.push("/dashboard");
   const page = mount(App, { global: { plugins: [router] } });
   try {
     await flushPromises();
@@ -87,8 +87,8 @@ it("offers revocation only for another active session and reloads the list on su
   });
   vi.stubGlobal("fetch", fetchMock);
 
-  await router.push("/entrar");
-  await router.push("/area-privada");
+  await router.push("/login");
+  await router.push("/dashboard");
   const page = mount(App, { global: { plugins: [router] } });
   try {
     await flushPromises();
@@ -136,8 +136,8 @@ it("removes an ended session and reloads the list on success", async () => {
   });
   vi.stubGlobal("fetch", fetchMock);
 
-  await router.push("/entrar");
-  await router.push("/area-privada");
+  await router.push("/login");
+  await router.push("/dashboard");
   const page = mount(App, { global: { plugins: [router] } });
   try {
     await flushPromises();
@@ -204,8 +204,8 @@ it.each([
     return validSession();
   });
   vi.stubGlobal("fetch", fetchMock);
-  await router.push("/entrar");
-  await router.push("/area-privada");
+  await router.push("/login");
+  await router.push("/dashboard");
   const page = mount(App, { global: { plugins: [router] } });
   try {
     await flushPromises();
@@ -257,8 +257,8 @@ it.each([
       return validSession();
     });
     vi.stubGlobal("fetch", fetchMock);
-    await router.push("/entrar");
-    await router.push("/area-privada");
+    await router.push("/login");
+    await router.push("/dashboard");
     const page = mount(App, { global: { plugins: [router] } });
 
     try {
@@ -290,7 +290,7 @@ it.each([
         await flushPromises();
       }
 
-      expect(router.currentRoute.value.path).toBe("/area-privada");
+      expect(router.currentRoute.value.path).toBe("/dashboard");
       expect(page.text()).toContain(`Olá, ${newProfile.name}.`);
       expect(page.findAll("li")).toHaveLength(3);
     } finally {
@@ -322,8 +322,8 @@ it.each([
   });
   vi.stubGlobal("fetch", fetchMock);
 
-  await router.push("/entrar");
-  await router.push("/area-privada");
+  await router.push("/login");
+  await router.push("/dashboard");
   const page = mount(App, { global: { plugins: [router] } });
   try {
     await flushPromises();
@@ -388,8 +388,8 @@ it.each([true, false])(
     fetchMock.mockResolvedValueOnce(validSession());
     vi.stubGlobal("fetch", fetchMock);
 
-    await router.push("/entrar");
-    await router.push("/area-privada");
+    await router.push("/login");
+    await router.push("/dashboard");
     const page = mount(App, { global: { plugins: [router] } });
     try {
       await flushPromises();
@@ -443,8 +443,8 @@ it("explains a removal refusal and refreshes the still-active session", async ()
   });
   vi.stubGlobal("fetch", fetchMock);
 
-  await router.push("/entrar");
-  await router.push("/area-privada");
+  await router.push("/login");
+  await router.push("/dashboard");
   const page = mount(App, { global: { plugins: [router] } });
   try {
     await flushPromises();
@@ -506,8 +506,8 @@ it.each([
     fetchMock.mockResolvedValueOnce(validSession());
     vi.stubGlobal("fetch", fetchMock);
 
-    await router.push("/entrar");
-    await router.push("/area-privada");
+    await router.push("/login");
+    await router.push("/dashboard");
     const page = mount(App, { global: { plugins: [router] } });
     try {
       await flushPromises();
@@ -606,8 +606,8 @@ it.each([true, false])(
     fetchMock.mockResolvedValueOnce(validSession());
     vi.stubGlobal("fetch", fetchMock);
 
-    await router.push("/entrar");
-    await router.push("/area-privada");
+    await router.push("/login");
+    await router.push("/dashboard");
     const page = mount(App, { global: { plugins: [router] } });
     try {
       await flushPromises();
@@ -676,8 +676,8 @@ it("requires a new login when listing sessions returns 401", async () => {
       : validSession(),
   ));
 
-  await router.push("/entrar");
-  await router.push("/area-privada");
+  await router.push("/login");
+  await router.push("/dashboard");
   const page = mount(App, { global: { plugins: [router] } });
   try {
     await flushPromises();
@@ -703,8 +703,8 @@ it("keeps account B’s sessions hidden while confirming B after the cookie chan
   });
   vi.stubGlobal("fetch", fetchMock);
 
-  await router.push("/entrar");
-  await router.push("/area-privada");
+  await router.push("/login");
+  await router.push("/dashboard");
   currentAccount = accountB;
   const page = mount(App, { global: { plugins: [router] } });
   try {
@@ -743,8 +743,8 @@ it("offers a manual query when the account changes again during confirmation", a
   });
   vi.stubGlobal("fetch", fetchMock);
 
-  await router.push("/entrar");
-  await router.push("/area-privada");
+  await router.push("/login");
+  await router.push("/dashboard");
   const page = mount(App, { global: { plugins: [router] } });
   try {
     await flushPromises();
@@ -776,8 +776,8 @@ it("discards an earlier list rejection after focus confirms another account", as
   });
   vi.stubGlobal("fetch", fetchMock);
 
-  await router.push("/entrar");
-  await router.push("/area-privada");
+  await router.push("/login");
+  await router.push("/dashboard");
   const page = mount(App, { global: { plugins: [router] } });
   try {
     await flushPromises();
@@ -808,8 +808,8 @@ it("ends the current session and requires a new login to reopen the private area
     .mockResolvedValueOnce(new Response(null, { status: 401 }));
   stubSessionFetch(fetchMock);
 
-  await router.push("/entrar");
-  await router.push("/area-privada");
+  await router.push("/login");
+  await router.push("/dashboard");
   const page = mount(App, { global: { plugins: [router] } });
   try {
     expect(page.get("h1").text()).toBe("Área do desenvolvedor");
@@ -822,11 +822,11 @@ it("ends the current session and requires a new login to reopen the private area
       expect.stringMatching(/\/auth\/logout$/),
       expect.objectContaining({ method: "POST", credentials: "include" }),
     );
-    expect(router.currentRoute.value.path).toBe("/entrar");
+    expect(router.currentRoute.value.path).toBe("/login");
     expect(page.get("h1").text()).toBe("Entre no Radar Local");
 
-    await router.push("/area-privada");
-    expect(router.currentRoute.value.path).toBe("/entrar");
+    await router.push("/dashboard");
+    expect(router.currentRoute.value.path).toBe("/login");
     expect(page.get("h1").text()).toBe("Entre no Radar Local");
     expect(fetchMock).toHaveBeenCalledTimes(3);
   } finally {
@@ -856,8 +856,8 @@ it.each([
   });
   stubSessionFetch(fetchMock);
 
-  await router.push("/entrar");
-  await router.push("/area-privada");
+  await router.push("/login");
+  await router.push("/dashboard");
   const page = mount(App, { global: { plugins: [router] } });
   try {
     await page.get("button").trigger("click");
@@ -886,7 +886,7 @@ it.each([
     expect(router.currentRoute.value.name).toBe("login");
     expect(page.get("h1").text()).toBe("Entre no Radar Local");
 
-    await router.push("/area-privada");
+    await router.push("/dashboard");
     expect(router.currentRoute.value.name).toBe("login");
   } finally {
     page.unmount();
@@ -910,8 +910,8 @@ it("requires a new login when the private area is reopened during logout", async
   });
   stubSessionFetch(fetchMock);
 
-  await router.push("/entrar");
-  await router.push("/area-privada");
+  await router.push("/login");
+  await router.push("/dashboard");
   const page = mount(App, { global: { plugins: [router] } });
   try {
     const logoutButton = page.get("button");
@@ -919,8 +919,8 @@ it("requires a new login when the private area is reopened during logout", async
     expect(logoutButton.attributes("disabled")).toBeDefined();
     await logoutButton.trigger("click");
 
-    await router.push("/entrar");
-    const reopening = router.push("/area-privada");
+    await router.push("/login");
+    const reopening = router.push("/dashboard");
     await flushPromises();
     const profileVisibleWhileLoggingOut = page.text().includes("Olá, Ana.");
 
@@ -962,12 +962,12 @@ it("preserves a new login submitted while the previous logout is pending", async
   });
   stubSessionFetch(fetchMock, () => currentProfile?.id ?? profile.id);
 
-  await router.push("/entrar");
-  await router.push("/area-privada");
+  await router.push("/login");
+  await router.push("/dashboard");
   const page = mount(App, { global: { plugins: [router] } });
   try {
     await page.get("button").trigger("click");
-    await router.push("/entrar");
+    await router.push("/login");
 
     await page.get('input[type="email"]').setValue("marina@example.com");
     await page.get('input[type="password"]').setValue("original password");
@@ -996,8 +996,8 @@ it("keeps private content hidden if navigation after logout is blocked", async (
     .mockResolvedValueOnce(new Response(null, { status: 204 }));
   stubSessionFetch(fetchMock);
 
-  await router.push("/entrar");
-  await router.push("/area-privada");
+  await router.push("/login");
+  await router.push("/dashboard");
   const page = mount(App, { global: { plugins: [router] } });
   const restoreLogin = router.beforeEach((to) => to.name !== "login");
   try {
@@ -1006,7 +1006,7 @@ it("keeps private content hidden if navigation after logout is blocked", async (
 
     expect(router.currentRoute.value.name).toBe("private-area");
     expect(page.text()).not.toContain("Olá, Ana.");
-    expect(page.get('a[href="/entrar"]').text()).toBe("Entrar");
+    expect(page.get('a[href="/login"]').text()).toBe("Entrar");
     window.dispatchEvent(new Event("focus"));
     expect(fetchMock).toHaveBeenCalledTimes(2);
   } finally {
@@ -1023,8 +1023,8 @@ it("requires a new login when an open private area is revisited after the sessio
     .mockResolvedValueOnce(new Response(null, { status: 401 }));
   stubSessionFetch(fetchMock);
 
-  await router.push("/entrar");
-  await router.push("/area-privada");
+  await router.push("/login");
+  await router.push("/dashboard");
   const page = mount(App, { global: { plugins: [router] } });
   try {
     expect(page.get("h1").text()).toBe("Área do desenvolvedor");
@@ -1039,7 +1039,7 @@ it("requires a new login when an open private area is revisited after the sessio
     window.dispatchEvent(new Event("focus"));
 
     await vi.waitFor(() => {
-      expect(router.currentRoute.value.path).toBe("/entrar");
+      expect(router.currentRoute.value.path).toBe("/login");
       expect(page.get("h1").text()).toBe("Entre no Radar Local");
     });
     expect(fetchMock).toHaveBeenCalledTimes(3);
@@ -1070,8 +1070,8 @@ it.each([
     .mockReturnValueOnce(retryResponse);
   stubSessionFetch(fetchMock);
 
-  await router.push("/entrar");
-  await router.push("/area-privada");
+  await router.push("/login");
+  await router.push("/dashboard");
   const page = mount(App, { global: { plugins: [router] } });
   try {
     expect(page.text()).toContain("Olá, Ana.");
@@ -1079,7 +1079,7 @@ it.each([
     window.dispatchEvent(new Event("focus"));
     await flushPromises();
 
-    expect(router.currentRoute.value.path).toBe("/area-privada");
+    expect(router.currentRoute.value.path).toBe("/dashboard");
     expect(page.get('[role="alert"]').text()).toBe("Não foi possível verificar sua sessão.");
     expect(page.text()).not.toContain("Olá, Ana.");
 
@@ -1132,7 +1132,7 @@ it.each([
     .mockResolvedValueOnce(validSession({ ...profile, name: "Ana Paula" }));
   stubSessionFetch(fetchMock);
 
-  await router.push("/area-privada");
+  await router.push("/dashboard");
   const page = mount(App, { global: { plugins: [router] } });
   try {
     expect(page.text()).toContain("Olá, Ana.");

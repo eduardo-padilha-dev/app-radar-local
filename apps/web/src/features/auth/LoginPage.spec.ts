@@ -32,7 +32,7 @@ it.each([
     return new Response(JSON.stringify({ data: profile }), { status: 200 });
   });
   vi.stubGlobal("fetch", fetchMock);
-  await router.push("/entrar");
+  await router.push("/login");
   const page = mount(App, { global: { plugins: [router] } });
   try {
     expect(router.currentRoute.value.name).toBe("login");
@@ -47,7 +47,7 @@ it.each([
     await passwordInput.setValue(password);
     await page.get("form").trigger("submit");
     await vi.waitFor(() => {
-      expect(router.currentRoute.value.path).toBe("/area-privada");
+      expect(router.currentRoute.value.path).toBe("/dashboard");
       expect(page.get("h1").text()).toBe(heading);
     });
     expect(page.text()).toContain("Ana");
@@ -96,7 +96,7 @@ it.each([
     new Response(JSON.stringify(apiError), { status: 401 }),
   );
   vi.stubGlobal("fetch", fetchMock);
-  await router.push("/entrar");
+  await router.push("/login");
   const page = mount(App, { global: { plugins: [router] } });
 
   try {
@@ -133,7 +133,7 @@ it.each(["login", "session"])("allows login retry when the %s response is lost",
     return new Response(JSON.stringify({ data: profile }), { status: 200 });
   });
   vi.stubGlobal("fetch", fetchMock);
-  await router.push("/entrar");
+  await router.push("/login");
   const page = mount(App, { global: { plugins: [router] } });
   const removeErrorHandler = router.onError(() => {});
 
@@ -177,8 +177,8 @@ it("returns to the login page when private navigation has no session", async () 
   );
   vi.stubGlobal("fetch", fetchMock);
 
-  await router.push("/entrar");
-  await router.push("/area-privada");
+  await router.push("/login");
+  await router.push("/dashboard");
   expect(router.currentRoute.value.name).toBe("login");
   expect(fetchMock).toHaveBeenCalledExactlyOnceWith(
     expect.stringMatching(/\/auth\/session$/),

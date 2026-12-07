@@ -178,7 +178,7 @@ describe('public registration', () => {
     expect(to).toBe('ana@example.com');
     const url = new URL(link);
     expect(`${url.origin}${url.pathname}`).toBe(
-      'https://web.example/confirmar-email',
+      'https://web.example/verify-email',
     );
     const originalToken = url.searchParams.get('token')!;
     expect(originalToken).toMatch(/^[A-Za-z0-9_-]{43}$/);

@@ -7,7 +7,7 @@
 
 ## Tarefas
 
-- [ ] **Tarefa 1 — Padronizar a navegação web**
+- [x] **Tarefa 1 — Padronizar a navegação web**
   - Cobre CA3.
   - Teste primeiro: exigir URLs canônicas, redirecionamentos com parâmetros e fragmentos, retomada do checkout e novo link de confirmação.
   - Arquivos previstos: roteador, serviço de autenticação que gera o link de confirmação e testes associados.
