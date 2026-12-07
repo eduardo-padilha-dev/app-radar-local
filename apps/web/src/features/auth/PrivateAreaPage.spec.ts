@@ -41,6 +41,205 @@ function stubSessionFetch(mock: typeof fetch, getAccountId = () => profile.id) {
   });
 }
 
+it("keeps the dashboard visible and shares profile verification on repeated focus", async () => {
+  const verification = deferResponse();
+  const active = { ...managedSessions[0]!, id: "device-4", isCurrent: false };
+  const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+    if (String(input).endsWith("/auth/sessions")) {
+      return sessionList(profile.id, [...managedSessions, active]);
+    }
+    return verification.promise;
+  }).mockResolvedValueOnce(validSession());
+  vi.stubGlobal("fetch", fetchMock);
+
+  await router.push("/login");
+  await router.push("/dashboard");
+  const page = mount(App, { global: { plugins: [router] } });
+  try {
+    await flushPromises();
+    window.dispatchEvent(new Event("focus"));
+    window.dispatchEvent(new Event("focus"));
+    await flushPromises();
+
+    expect(page.get("#account-name").text()).toBe("Ana");
+    expect(page.get("#sessions-heading").text()).toBe("Minhas sessões");
+    expect(page.findAll("li")).toHaveLength(4);
+    const actions = page.findAll("li button");
+    for (const action of actions) {
+      expect(action.attributes("disabled")).toBeDefined();
+      await action.trigger("click");
+    }
+    expect(page.get("#sign-out").attributes("disabled")).toBeDefined();
+    expect(fetchMock.mock.calls.map(([input]) => String(input))).toEqual([
+      expect.stringMatching(/\/auth\/session$/),
+      expect.stringMatching(/\/auth\/sessions$/),
+      expect.stringMatching(/\/auth\/session$/),
+    ]);
+
+    verification.resolve(validSession({ ...profile, name: "Ana Paula" }));
+    await flushPromises();
+
+    expect(page.get("#account-name").text()).toBe("Ana Paula");
+    expect(page.findAll("li")).toHaveLength(4);
+    expect(page.findAll("li button").every((button) => button.attributes("disabled") === undefined)).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  } finally {
+    page.unmount();
+    verification.resolve(validSession());
+  }
+});
+
+it("clears private content as soon as verification returns 401 while login navigation is pending", async () => {
+  const verification = deferResponse();
+  const navigation = deferResponse();
+  const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (input) =>
+    String(input).endsWith("/auth/sessions")
+      ? sessionList(profile.id, managedSessions)
+      : verification.promise,
+  ).mockResolvedValueOnce(validSession());
+  vi.stubGlobal("fetch", fetchMock);
+
+  await router.push("/login");
+  await router.push("/dashboard");
+  const page = mount(App, { global: { plugins: [router] } });
+  const restoreLogin = router.beforeEach(async (to) => {
+    if (to.name === "login") await navigation.promise;
+  });
+  try {
+    await flushPromises();
+    window.dispatchEvent(new Event("focus"));
+    await flushPromises();
+    expect(page.findAll("li")).toHaveLength(3);
+
+    verification.resolve(new Response(null, { status: 401 }));
+    await flushPromises();
+
+    expect(router.currentRoute.value.name).toBe("private-area");
+    expect(page.find("#account-name").exists()).toBe(false);
+    expect(page.find("#sessions-heading").exists()).toBe(false);
+
+    navigation.resolve(new Response());
+    await flushPromises();
+    expect(router.currentRoute.value.name).toBe("login");
+  } finally {
+    restoreLogin();
+    page.unmount();
+    verification.resolve(new Response(null, { status: 401 }));
+    navigation.resolve(new Response());
+  }
+});
+
+it.each(["focus", "retry"])("ignores %s and a stale verification while redirecting after a list 401", async (event) => {
+  const originalCheck = deferResponse();
+  const originalList = deferResponse();
+  const loginNavigation = deferResponse();
+  const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+    if (String(input).endsWith("/auth/sessions")) return originalList.promise;
+    return originalCheck.promise;
+  }).mockResolvedValueOnce(validSession());
+  vi.stubGlobal("fetch", fetchMock);
+
+  await router.push("/login");
+  await router.push("/dashboard");
+  const page = mount(App, { global: { plugins: [router] } });
+  const removeGuard = router.beforeEach(async (to) => {
+    if (to.name === "login") await loginNavigation.promise;
+  });
+  try {
+    await flushPromises();
+    window.dispatchEvent(new Event("focus"));
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+
+    originalList.resolve(new Response(null, { status: 401 }));
+    await flushPromises();
+
+    expect(router.currentRoute.value.name).toBe("private-area");
+    expect(page.find("#account-name").exists()).toBe(false);
+    expect(page.find("#sessions-heading").exists()).toBe(false);
+
+    const retry = page.get(".dashboard-session-state button");
+    expect(retry.attributes("disabled")).toBeDefined();
+
+    if (event === "focus") {
+      window.dispatchEvent(new Event("focus"));
+    } else {
+      await retry.trigger("click");
+    }
+
+    originalCheck.resolve(validSession());
+    await flushPromises();
+
+    expect.soft(page.find("#account-name").exists()).toBe(false);
+    expect.soft(page.find("#sessions-heading").exists()).toBe(false);
+    expect.soft(fetchMock).toHaveBeenCalledTimes(3);
+
+    loginNavigation.resolve(new Response());
+    await flushPromises();
+    expect(router.currentRoute.value.name).toBe("login");
+  } finally {
+    removeGuard();
+    page.unmount();
+    loginNavigation.resolve(new Response());
+    originalCheck.resolve(validSession());
+    originalList.resolve(new Response(null, { status: 401 }));
+  }
+});
+
+it("keeps retry authoritative after a list 401 aborts login navigation", async () => {
+  const originalCheck = deferResponse();
+  const originalList = deferResponse();
+  const retryCheck = deferResponse();
+  const sessionFetch = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(validSession())
+    .mockReturnValueOnce(originalCheck.promise)
+    .mockReturnValueOnce(retryCheck.promise);
+  const listFetch = vi.fn<typeof fetch>()
+    .mockReturnValueOnce(originalList.promise)
+    .mockImplementation(async () => sessionList(profile.id, managedSessions));
+  vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) =>
+    String(input).endsWith("/auth/sessions") ? listFetch(input, init) : sessionFetch(input, init),
+  );
+
+  await router.push("/login");
+  await router.push("/dashboard");
+  const page = mount(App, { global: { plugins: [router] } });
+  let blockLogin = true;
+  const removeGuard = router.beforeEach((to) => to.name !== "login" || !blockLogin);
+  try {
+    await flushPromises();
+    window.dispatchEvent(new Event("focus"));
+    expect(sessionFetch).toHaveBeenCalledTimes(2);
+
+    originalList.resolve(new Response(null, { status: 401 }));
+    await flushPromises();
+    expect(router.currentRoute.value.name).toBe("private-area");
+    expect(page.find("#account-name").exists()).toBe(false);
+
+    blockLogin = false;
+    const retry = page.get(".dashboard-session-state button");
+    expect(retry.attributes("disabled")).toBeUndefined();
+    await retry.trigger("click");
+    expect(sessionFetch).toHaveBeenCalledTimes(3);
+
+    originalCheck.resolve(validSession());
+    await flushPromises();
+
+    expect.soft(page.find("#account-name").exists()).toBe(false);
+    expect.soft(page.find("#sessions-heading").exists()).toBe(false);
+    expect.soft(listFetch).toHaveBeenCalledTimes(1);
+
+    retryCheck.resolve(new Response(null, { status: 401 }));
+    await flushPromises();
+    expect(router.currentRoute.value.name).toBe("login");
+  } finally {
+    removeGuard();
+    page.unmount();
+    originalCheck.resolve(validSession());
+    originalList.resolve(new Response(null, { status: 401 }));
+    retryCheck.resolve(new Response(null, { status: 401 }));
+  }
+});
+
 it("renders the authenticated account’s sessions, dates, and current device", async () => {
   const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (input) => {
     if (String(input).endsWith("/auth/sessions")) {
@@ -228,8 +427,9 @@ it.each([
     const retry = sessions().get("button");
     expect(retry.text()).toBe("Consultar novamente");
     await retry.trigger("click");
-    expect(page.get('[role="status"]').text()).toBe("Verificando sua sessão…");
-    expect(page.text()).not.toContain(confirmation);
+    expect(page.get("#account-name").text()).toBe("Ana");
+    expect(statusMessages()).toEqual([confirmation]);
+    expect(retry.attributes("disabled")).toBeDefined();
 
     profileRetry.resolve(validSession());
     await flushPromises();
@@ -295,7 +495,7 @@ it.each([
     expect(page.get(status === 200 ? "#account-name" : '[role="alert"]').text()).toBe(
       status === 200 ? "Marina" : "Não foi possível verificar sua sessão.",
     );
-    expect(page.text()).not.toContain("Sessão removida.");
+    expect(page.text().includes("Sessão removida.")).toBe(retainConfirmation);
 
     verifiedProfile = profile;
     window.dispatchEvent(new Event("focus"));
@@ -410,7 +610,9 @@ it.each([
       signedInAgain = true;
       window.dispatchEvent(new Event("focus"));
       await flushPromises();
-      expect(page.text()).not.toContain("Minhas sessões");
+      expect(page.text()).toContain("Minhas sessões");
+      expect(page.findAll("li")).toHaveLength(2);
+      expect(actionButton!.attributes("disabled")).toBeDefined();
 
       if (arrival === "before") {
         mutation.resolve(new Response(null, { status: 401 }));
@@ -514,7 +716,7 @@ it.each([true, false])(
       if (String(input).endsWith("/auth/sessions")) {
         listRequests++;
         if (listRequests === 1) return sessionList(profile.id, startingSessions);
-        if (listRequests === 2) return sessionList(account.id, focusSessions);
+        if (!sameAccount) return sessionList(account.id, focusSessions);
         return refresh.promise;
       }
       return validSession(account);
@@ -531,13 +733,13 @@ it.each([true, false])(
       window.dispatchEvent(new Event("focus"));
       await flushPromises();
       expect(page.get("#account-name").text()).toBe(account.name);
-      expect(listRequests).toBe(2);
+      expect(listRequests).toBe(sameAccount ? 1 : 2);
       expect(page.findAll("li")).toHaveLength(focusSessions.length);
 
       loseResponse();
       await flushPromises();
       expect(page.find('[role="alert"]').exists()).toBe(false);
-      expect(listRequests).toBe(sameAccount ? 3 : 2);
+      expect(listRequests).toBe(2);
       expect(page.findAll("li")).toHaveLength(sameAccount ? 0 : 1);
       expect(page.findAll('[role="status"]').map((status) => status.text())).toEqual(
         sameAccount ? ["Consultando suas sessões…"] : [],
@@ -649,7 +851,7 @@ it.each([
       expect(remove.text()).toBe("Remover");
       await remove.trigger("click");
       expect(remove.attributes("disabled")).toBeDefined();
-    expect(remove.text()).toBe("Removendo…");
+      expect(remove.text()).toBe("Removendo…");
 
       fetchMock.mockReturnValueOnce(focusCheck.promise);
       window.dispatchEvent(new Event("focus"));
@@ -658,8 +860,9 @@ it.each([
         expect.stringMatching(/\/auth\/session$/),
         expect.objectContaining({ method: "GET", credentials: "include" }),
       );
-      expect(page.get('[role="status"]').text()).toBe("Verificando sua sessão…");
-      expect(page.find("section").exists()).toBe(false);
+      expect(page.get("#account-name").text()).toBe("Ana");
+      expect(page.findAll("li")).toHaveLength(3);
+      expect(page.findAll("li button").every((button) => button.attributes("disabled") !== undefined)).toBe(true);
 
       const refuseRemoval = () => removal.resolve(new Response(null, { status: 409 }));
       const failFocusCheck = () => focusCheck.resolve(new Response(null, { status: 503 }));
@@ -668,17 +871,21 @@ it.each([
         : [failFocusCheck, refuseRemoval];
       first();
       await flushPromises();
-      expect(page.find("section").exists()).toBe(false);
+      expect(page.get("#account-name").text()).toBe("Ana");
+      expect(page.findAll("li")).toHaveLength(3);
+      expect(page.findAll("li button").every((button) => button.attributes("disabled") !== undefined)).toBe(true);
       expect(listRequests).toBe(1);
 
       second();
       await flushPromises();
       expect(page.get('[role="alert"]').text()).toBe("Não foi possível verificar sua sessão.");
-      expect(page.find("section").exists()).toBe(false);
+      expect(page.get("#account-name").text()).toBe("Ana");
+      expect(page.findAll("li")).toHaveLength(3);
+      expect(page.findAll("li button").every((button) => button.attributes("disabled") !== undefined)).toBe(true);
       expect(page.text()).not.toContain(removalRefusal);
       expect(listRequests).toBe(1);
 
-      const retry = page.get("button");
+      const retry = page.get(".dashboard-session-state button");
       expect(retry.text()).toBe("Tentar novamente");
       fetchMock.mockReturnValueOnce(retryCheck.promise);
       await retry.trigger("click");
@@ -686,8 +893,9 @@ it.each([
         expect.stringMatching(/\/auth\/session$/),
         expect.objectContaining({ method: "GET", credentials: "include" }),
       );
-      expect(page.get('[role="status"]').text()).toBe("Verificando sua sessão…");
-      expect(page.find("section").exists()).toBe(false);
+      expect(page.get("#account-name").text()).toBe("Ana");
+      expect(page.findAll("li")).toHaveLength(3);
+      expect(page.findAll("li button").every((button) => button.attributes("disabled") !== undefined)).toBe(true);
       expect(listRequests).toBe(1);
 
       retryCheck.resolve(validSession(confirmedProfile));
@@ -753,11 +961,11 @@ it.each([true, false])(
       await flushPromises();
       removal.resolve(new Response(null, { status: 409 }));
       await flushPromises();
-      expect(page.find("section").exists()).toBe(false);
+      expect(page.get("#account-name").text()).toBe("Ana");
       expect(page.get('[role="alert"]').text()).toBe("Não foi possível verificar sua sessão.");
 
       fetchMock.mockResolvedValueOnce(validSession());
-      const retry = page.get("button");
+      const retry = page.get(".dashboard-session-state button");
       expect(retry.text()).toBe("Tentar novamente");
       await retry.trigger("click");
       await flushPromises();
@@ -771,7 +979,8 @@ it.each([true, false])(
         expect.objectContaining({ method: "GET", credentials: "include" }),
       );
       expect(page.get('[role="status"]').text()).toBe("Verificando sua sessão…");
-      expect(page.find("section").exists()).toBe(false);
+      expect(page.find("#account-name").exists()).toBe(false);
+      expect(page.find("li").exists()).toBe(false);
       expect(page.text()).not.toContain(removalRefusal);
 
       accountConfirmation.resolve(validSession(confirmedProfile));
@@ -794,6 +1003,8 @@ it.each([true, false])(
       expect(page.get("#account-name").text()).toBe("Ana");
       expect(page.findAll("li")).toHaveLength(3);
       expect(page.findAll('[role="alert"]').map((alert) => alert.text())).toEqual(expectedAlerts);
+      expect(fetchMock.mock.calls.filter(([input]) => String(input).endsWith("/auth/sessions")))
+        .toHaveLength(sameAccount ? 3 : 4);
     } finally {
       page.unmount();
       removal.resolve(new Response(null, { status: 409 }));
@@ -1224,7 +1435,12 @@ it.each([
     .mockResolvedValueOnce(validSession())
     .mockImplementationOnce(fail)
     .mockReturnValueOnce(retryResponse);
-  stubSessionFetch(fetchMock);
+  const listFetch = vi.fn<() => Promise<Response>>(async () =>
+    sessionList(profile.id, managedSessions),
+  );
+  vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) =>
+    String(input).endsWith("/auth/sessions") ? listFetch() : fetchMock(input, init),
+  );
 
   await router.push("/login");
   await router.push("/dashboard");
@@ -1237,12 +1453,15 @@ it.each([
 
     expect(router.currentRoute.value.path).toBe("/dashboard");
     expect(page.get('[role="alert"]').text()).toBe("Não foi possível verificar sua sessão.");
-    expect(page.text()).not.toContain("Olá, Ana.");
+    expect(page.text()).toContain("Olá, Ana.");
+    expect(page.findAll("li")).toHaveLength(3);
+    expect(page.findAll("li button").every((button) => button.attributes("disabled") !== undefined)).toBe(true);
 
-    const retry = page.get("button");
+    const retry = page.get(".dashboard-session-state button");
     expect(retry.text()).toBe("Tentar novamente");
     await retry.trigger("click");
-    expect(page.get('[role="status"]').text()).toBe("Verificando sua sessão…");
+    expect(page.get("#account-name").text()).toBe("Ana");
+    expect(page.findAll("li")).toHaveLength(3);
     window.dispatchEvent(new Event("focus"));
     expect(fetchMock).toHaveBeenCalledTimes(3);
 
@@ -1252,6 +1471,8 @@ it.each([
     expect(page.get("h1").text()).toBe("Minha conta");
     expect(page.text()).toContain("Olá, Ana Paula.");
     expect(page.find('[role="alert"]').exists()).toBe(false);
+    expect(page.findAll("li button").every((button) => button.attributes("disabled") === undefined)).toBe(true);
+    expect(listFetch).toHaveBeenCalledTimes(1);
     expect(fetchMock).toHaveBeenCalledTimes(3);
   } finally {
     page.unmount();

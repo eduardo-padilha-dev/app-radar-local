@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onScopeDispose, ref, watch } from "vue";
-import { RouterLink, useRouter } from "vue-router";
+import { RouterLink } from "vue-router";
 import { HttpError, HttpTransportError } from "../../shared/http/client";
 import {
   listSessions,
@@ -20,14 +20,23 @@ import radarIcon from "./assets/radar.svg";
 import "./access.css";
 
 const { profile } = defineProps<{ profile: SessionProfile }>();
-const { state, revalidateSession, logoutStatus, endSession, requireLogin } = usePrivateSession(profile);
-const { sessionList, sessionActionsDisabled, actionFailure, actionSuccess, pendingSession, removalState, updateSession } =
-  useManagedSessions();
+const {
+  verifiedProfile,
+  verificationStatus,
+  revalidateSession,
+  canChangeSessions,
+  logoutStatus,
+  endSession,
+  requireLogin,
+  isPrivateAreaActive,
+} = usePrivateSession(profile);
+const {
+  sessionList, sessionActionsDisabled, actionFailure, actionSuccess,
+  pendingSession, removalRefused, listAccountMismatch, consultSessions, updateSession,
+} = useManagedSessions();
 
+const visibleProfile = computed(() => listAccountMismatch.value ? undefined : verifiedProfile.value);
 const navigationOpen = ref(false);
-const visibleProfile = computed(() =>
-  state.value.status === "verified" && logoutStatus.value === "idle" ? state.value.profile : undefined,
-);
 const roleLabels: Record<SessionProfile["role"], string> = {
   ADMIN: "Administrador",
   DEVELOPER: "Desenvolvedor",
@@ -50,89 +59,112 @@ const expiryFormat = new Intl.DateTimeFormat("pt-BR", {
 });
 
 function useManagedSessions() {
-  const router = useRouter();
-  const isPrivateArea = () => router.currentRoute.value.name === "private-area";
+  const accountId = computed(() => verifiedProfile.value?.id);
   const listState = ref<
     | { status: "loading" }
     | { status: "failed" }
     | { status: "ready"; list: ManagedSessionList }
   >({ status: "loading" });
 
-  const listRevision = ref(0);
   const pendingSession = ref<ManagedSession>();
-  const actionSuccess = ref<{ accountId: string; action: SessionAction }>();
+  const actionSuccess = ref<SessionAction>();
   const actionFailure = ref<{ action: SessionAction; result: "failed" | "unconfirmed" }>();
-  const sessionActionsDisabled = computed(
-    () => Boolean(pendingSession.value) || actionFailure.value?.result === "unconfirmed",
+  const removalRefused = ref(false);
+  const listAccountMismatch = ref(false);
+  const sessionActionsDisabled = computed(() =>
+    !canChangeSessions.value
+    || Boolean(pendingSession.value)
+    || actionFailure.value?.result === "unconfirmed",
   );
-  const removalState = ref<{ accountId: string; status: "pending" | "refused" }>();
-  let confirmingAccount = false;
+
+  let accountRevision = 0;
+  let listRevision = 0;
+  let confirmingListAccount = false;
+  let refreshPending = false;
+  let pendingActionResult: (() => void) | undefined;
 
   onScopeDispose(() => {
-    removalState.value = undefined;
+    accountRevision++;
   });
 
-  watch(
-    [state, logoutStatus, listRevision],
-    async ([current, logout], _previous, onCleanup) => {
-      listState.value = { status: "loading" };
-      actionFailure.value = undefined;
-      if (current.status === "signed-out" || logout !== "idle") {
-        removalState.value = undefined;
-      }
-      if (
-        logout !== "idle" ||
-        current.status === "signed-out" ||
-        (current.status === "failed" && current.expired) ||
-        (current.status === "verified" && actionSuccess.value?.accountId !== current.profile.id)
-      ) {
-        actionSuccess.value = undefined;
-      }
-      if (current.status !== "verified" || logout !== "idle") {
-        if (current.status !== "checking") confirmingAccount = false;
-        return;
-      }
-      if (removalState.value && removalState.value.accountId !== current.profile.id) {
-        removalState.value = undefined;
-      }
+  function isCurrentAccount(revision: number) {
+    return accountRevision === revision && isPrivateAreaActive();
+  }
 
-      let invalidated = false;
-      onCleanup(() => {
-        invalidated = true;
-      });
-      const isCurrentQuery = () => !invalidated && isPrivateArea();
+  function refreshWhenVerified() {
+    const id = accountId.value;
+    if (!id || !canChangeSessions.value || !refreshPending) return;
+    refreshPending = false;
+    void loadList(id);
+  }
 
-      let list: ManagedSessionList;
-      try {
-        list = await listSessions();
-      } catch (error) {
-        if (!isCurrentQuery()) return;
-        confirmingAccount = false;
-        if (error instanceof HttpError && error.statusCode === 401) {
-          await requireLogin();
-        } else {
-          listState.value = { status: "failed" };
-        }
-        return;
-      }
+  async function loadList(id: string) {
+    const account = accountRevision;
+    const revision = ++listRevision;
+    const isCurrentQuery = () => listRevision === revision && isCurrentAccount(account);
+    listState.value = { status: "loading" };
+    actionFailure.value = undefined;
 
+    let list: ManagedSessionList;
+    try {
+      list = await listSessions();
+    } catch (error) {
       if (!isCurrentQuery()) return;
-      if (list.accountId === current.profile.id) {
-        confirmingAccount = false;
-        listState.value = { status: "ready", list };
-        return;
-      }
-
-      if (confirmingAccount) {
-        confirmingAccount = false;
-        listState.value = { status: "failed" };
+      confirmingListAccount = false;
+      if (error instanceof HttpError && error.statusCode === 401) {
+        await requireLogin();
       } else {
-        confirmingAccount = true;
-        await revalidateSession();
+        listState.value = { status: "failed" };
       }
-    },
-    { immediate: true, flush: "sync" },
-  );
+      return;
+    }
+
+    if (!isCurrentQuery()) return;
+    if (list.accountId === id) {
+      confirmingListAccount = false;
+      listState.value = { status: "ready", list };
+    } else if (confirmingListAccount) {
+      confirmingListAccount = false;
+      listState.value = { status: "failed" };
+    } else {
+      // A changed cookie can return another account before the next profile check.
+      confirmingListAccount = true;
+      listAccountMismatch.value = true;
+      refreshPending = true;
+      await revalidateSession();
+    }
+  }
+
+  watch(accountId, (id) => {
+    accountRevision++;
+    refreshPending = false;
+    pendingActionResult = undefined;
+    pendingSession.value = undefined;
+    actionSuccess.value = undefined;
+    actionFailure.value = undefined;
+    removalRefused.value = false;
+    if (id) {
+      void loadList(id);
+    } else {
+      listState.value = { status: "loading" };
+      confirmingListAccount = false;
+      listAccountMismatch.value = false;
+    }
+  }, { immediate: true, flush: "sync" });
+
+  watch(verificationStatus, (status) => {
+    if (status !== "verified") return;
+    listAccountMismatch.value = false;
+    const finish = pendingActionResult;
+    pendingActionResult = undefined;
+    finish?.();
+    refreshWhenVerified();
+  }, { flush: "sync" });
+
+  function consultSessions() {
+    refreshPending = true;
+    void revalidateSession();
+  }
 
   async function updateSession(session: ManagedSession, action: SessionAction) {
     const currentList = listState.value;
@@ -140,6 +172,7 @@ function useManagedSessions() {
       ? session.status === "active" && !session.isCurrent
       : session.status !== "active";
     if (
+      !isPrivateAreaActive() ||
       !allowed ||
       sessionActionsDisabled.value ||
       currentList.status !== "ready" ||
@@ -148,50 +181,65 @@ function useManagedSessions() {
       return;
     }
 
-    const { accountId } = currentList.list;
-    const refreshListForAccount = (confirmedAction?: SessionAction) => {
-      if (
-        state.value.status === "verified" &&
-        state.value.profile.id === accountId &&
-        logoutStatus.value === "idle" &&
-        isPrivateArea()
-      ) {
-        if (confirmedAction) actionSuccess.value = { accountId, action: confirmedAction };
-        listRevision.value++;
+    const account = accountRevision;
+    const profileAtStart = verifiedProfile.value;
+    function finishAction(result: () => void) {
+      if (!isCurrentAccount(account)) return;
+      if (canChangeSessions.value) {
+        result();
+        refreshWhenVerified();
+      } else {
+        pendingActionResult = result;
       }
-    };
+    }
+
     pendingSession.value = session;
     actionFailure.value = undefined;
     actionSuccess.value = undefined;
-    removalState.value = action === "remove" ? { accountId, status: "pending" } : undefined;
+    removalRefused.value = false;
     try {
       const request = action === "revoke" ? revokeSession : removeSession;
       await request(session.id);
-      refreshListForAccount(action);
+      finishAction(() => {
+        actionSuccess.value = action;
+        refreshPending = true;
+      });
     } catch (error) {
+      if (!isCurrentAccount(account)) return;
       if (error instanceof HttpError && error.statusCode === 401) {
-        await revalidateSession();
+        consultSessions();
       } else if (action === "remove" && error instanceof HttpError && error.statusCode === 409) {
-        if (!isPrivateArea() || removalState.value?.status !== "pending") return;
-        removalState.value = { accountId, status: "refused" };
-        // Revalidation reloads the list once the profile is verified again.
-        if (state.value.status === "verified") listRevision.value++;
-      } else if (listState.value === currentList && isPrivateArea()) {
-        actionFailure.value = {
-          action,
-          result: error instanceof HttpTransportError ? "unconfirmed" : "failed",
-        };
+        finishAction(() => {
+          removalRefused.value = true;
+          refreshPending = true;
+        });
       } else if (error instanceof HttpTransportError) {
-        // A list requested on focus may predate the mutation.
-        refreshListForAccount();
+        // A concurrent consultation may predate the mutation whose response was lost.
+        if (
+          !canChangeSessions.value ||
+          verifiedProfile.value !== profileAtStart ||
+          listState.value !== currentList
+        ) {
+          finishAction(() => {
+            refreshPending = true;
+          });
+        } else {
+          actionFailure.value = { action, result: "unconfirmed" };
+        }
+      } else if (listState.value === currentList) {
+        finishAction(() => {
+          actionFailure.value = { action, result: "failed" };
+        });
       }
     } finally {
-      if (removalState.value?.status === "pending") removalState.value = undefined;
-      pendingSession.value = undefined;
+      if (isCurrentAccount(account)) pendingSession.value = undefined;
     }
   }
 
-  return { sessionList: listState, sessionActionsDisabled, actionFailure, actionSuccess, pendingSession, removalState, updateSession };
+  return {
+    sessionList: listState, sessionActionsDisabled, actionFailure, actionSuccess,
+    pendingSession, removalRefused, listAccountMismatch, consultSessions, updateSession,
+  };
 }
 </script>
 
@@ -245,7 +293,7 @@ function useManagedSessions() {
       <div v-if="visibleProfile" class="dashboard-sidebar-account">
         <p>{{ visibleProfile.name }}</p>
         <p class="dashboard-muted">{{ roleLabels[visibleProfile.role] }}</p>
-        <button type="button" @click="endSession">
+        <button type="button" :disabled="!canChangeSessions" @click="endSession">
           <img :src="logoutNavIcon" alt="" />
           Sair
         </button>
@@ -258,7 +306,30 @@ function useManagedSessions() {
         <p v-if="visibleProfile">Consulte seus dados e gerencie suas sessões.</p>
       </div>
 
-      <div v-if="state.status === 'verified'" class="dashboard-grid">
+      <div
+        v-if="verificationStatus === 'failed' || (!visibleProfile && logoutStatus === 'idle')"
+        class="dashboard-card dashboard-session-state"
+      >
+        <RouterLink v-if="verificationStatus === 'signed-out'" class="access-action" :to="{ name: 'login' }">
+          Entrar
+        </RouterLink>
+        <p v-else-if="verificationStatus === 'checking'" class="dashboard-muted" role="status">
+          Verificando sua sessão…
+        </p>
+        <template v-else>
+          <p class="access-error" role="alert">Não foi possível verificar sua sessão.</p>
+          <button
+            class="access-action access-action--secondary"
+            type="button"
+            :disabled="verificationStatus === 'redirecting'"
+            @click="revalidateSession"
+          >
+            Tentar novamente
+          </button>
+        </template>
+      </div>
+
+      <div v-if="visibleProfile || logoutStatus !== 'idle'" class="dashboard-grid">
         <section v-if="visibleProfile" class="dashboard-card" aria-labelledby="account-details-heading">
           <h2 id="account-details-heading">Dados da conta</h2>
           <dl class="dashboard-fields">
@@ -293,7 +364,7 @@ function useManagedSessions() {
               id="sign-out"
               class="access-action access-action--secondary"
               type="button"
-              :disabled="logoutStatus === 'pending'"
+              :disabled="!canChangeSessions && logoutStatus !== 'failed'"
               aria-live="polite"
               @click="endSession"
             >
@@ -306,21 +377,21 @@ function useManagedSessions() {
         <section v-if="visibleProfile" class="dashboard-card dashboard-sessions" aria-labelledby="sessions-heading">
           <h2 id="sessions-heading">Minhas sessões</h2>
           <p
-            v-if="removalState?.status === 'refused' && removalState.accountId === visibleProfile.id"
+            v-if="removalRefused"
             class="access-error"
             role="alert"
           >
             A sessão ainda está ativa e não pode ser removida.
           </p>
-          <p v-if="actionSuccess?.accountId === visibleProfile.id" class="access-success" role="status">
-            {{ actionSuccess.action === "revoke" ? "Sessão revogada." : "Sessão removida." }}
+          <p v-if="actionSuccess" class="access-success" role="status">
+            {{ actionSuccess === "revoke" ? "Sessão revogada." : "Sessão removida." }}
           </p>
           <p v-if="sessionList.status === 'loading'" class="dashboard-muted" role="status">
             Consultando suas sessões…
           </p>
           <template v-else-if="sessionList.status === 'failed'">
             <p class="access-error" role="alert">Não foi possível consultar suas sessões.</p>
-            <button class="access-action access-action--secondary" type="button" @click="revalidateSession">
+            <button class="access-action access-action--secondary" type="button" :disabled="verificationStatus === 'checking'" @click="consultSessions">
               Consultar novamente
             </button>
           </template>
@@ -330,7 +401,7 @@ function useManagedSessions() {
                 Não foi possível confirmar {{ actionFailure.action === "revoke" ? "a revogação" : "a remoção" }}.
                 Consulte a lista antes de tentar novamente.
               </p>
-              <button class="access-action access-action--secondary" type="button" @click="revalidateSession">
+              <button class="access-action access-action--secondary" type="button" :disabled="verificationStatus === 'checking'" @click="consultSessions">
                 Consultar novamente
               </button>
             </template>
@@ -379,20 +450,6 @@ function useManagedSessions() {
         </section>
       </div>
 
-      <div v-else class="dashboard-card dashboard-session-state">
-        <RouterLink v-if="state.status === 'signed-out'" class="access-action" :to="{ name: 'login' }">
-          Entrar
-        </RouterLink>
-        <p v-else-if="state.status === 'checking'" class="dashboard-muted" role="status">
-          Verificando sua sessão…
-        </p>
-        <template v-else>
-          <p class="access-error" role="alert">Não foi possível verificar sua sessão.</p>
-          <button class="access-action access-action--secondary" type="button" @click="revalidateSession">
-            Tentar novamente
-          </button>
-        </template>
-      </div>
     </main>
   </div>
 </template>
