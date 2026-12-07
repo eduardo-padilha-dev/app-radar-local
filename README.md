@@ -14,9 +14,9 @@ A negociação acontece fora da plataforma.
 O produto prevê uma demonstração limitada e um plano de acesso por 30 dias,
 com renovação manual. Preço e limites do plano ainda estão em definição.
 
-**Etapa atual:** Entrega 2 — Backend e TDD. A API e o frontend já cobrem
-cadastro, confirmação de e-mail, entrada e saída da conta e gestão das sessões.
-As migrations criam as tabelas de usuários, confirmações de e-mail e sessões.
+O Radar Local inclui cadastro, confirmação de e-mail, login, gestão de sessões
+e contratação de plano por cartão com Checkout Transparente do Mercado Pago.
+As migrations criam o schema do projeto em um banco vazio.
 
 ## Autores
 
@@ -43,7 +43,57 @@ As migrations criam as tabelas de usuários, confirmações de e-mail e sessões
 
 ## Em produção
 
-A partir da Entrega 3.
+- [Frontend](https://radar-local-web-dmi8.onrender.com/)
+- [API](https://radar-local-api-dmi8.onrender.com/)
+- [Swagger](https://radar-local-api-dmi8.onrender.com/docs)
+
+### Configuração do deploy
+
+No Neon, crie um projeto com PostgreSQL 16 em AWS São Paulo. No Render, use
+a raiz do monorepo e Node.js 24 para os dois serviços.
+
+| Serviço | Build | Start ou pasta de publicação |
+| --- | --- | --- |
+| API (Web Service Free) | `npm ci --include=dev && cd apps/api && npx prisma generate && npx prisma migrate deploy && npm run build` | `npm run start:prod -w apps/api` |
+| Frontend (Static Site) | `npm ci --include=dev && npm run build -w apps/web` | `apps/web/dist` |
+
+Com os endereços padrão do Render, defina `VITE_API_URL=/api` antes do build
+e adicione os rewrites abaixo ao Static Site, nesta ordem.
+
+| Origem | Destino |
+| --- | --- |
+| `/api/*` | `https://radar-local-api-dmi8.onrender.com/*` |
+| `/*` | `/index.html` |
+
+Na API, configure as variáveis pelo painel do serviço.
+
+| Variável da API | Valor |
+| --- | --- |
+| `DATABASE_URL` | URL do Neon com pooler para as consultas da aplicação |
+| `DIRECT_URL` | URL direta do Neon para a CLI do Prisma |
+| `JWT_SECRET` | Segredo novo e exclusivo para o deploy |
+| `RESEND_API_KEY` | Chave do Resend para envio de e-mails |
+| `EMAIL_FROM` | Remetente de um domínio verificado no Resend |
+| `CORS_ORIGIN`, `WEB_URL` | URL HTTPS pública do frontend |
+| `PAGAMENTO_ACCESS_TOKEN` | Access Token de teste do Mercado Pago |
+| `PAGAMENTO_PUBLIC_KEY` | Public Key de teste do mesmo par, usada pelo Brick |
+| `PAGAMENTO_WEBHOOK_SECRET` | Assinatura secreta do webhook de teste |
+
+O rewrite de `/api/*` mantém as chamadas do navegador na origem do frontend,
+onde o cookie de sessão `SameSite=Lax` pode ser usado. A URL direta da API atende
+o Swagger e recebe o webhook. Se frontend e API usarem subdomínios HTTPS do
+mesmo domínio registrável, `VITE_API_URL` também pode apontar diretamente para a API.
+
+Para um teste inicial sem domínio verificado, use `EMAIL_FROM=onboarding@resend.dev`
+e cadastre o e-mail da própria conta do Resend. Para confirmar cadastros com
+outros e-mails, verifique um domínio no Resend e atualize `EMAIL_FROM`.
+
+Valide o Swagger em `/docs`, o cadastro, a confirmação por e-mail, o login e a
+recarga de uma rota interna do frontend.
+
+No modo de teste do Mercado Pago, configure notificações de pagamento para
+`/webhooks/mercadopago` na API pública. Valide um pagamento pelo site publicado,
+a entrega da notificação com HTTP 200 e a atualização do pedido.
 
 ## Quick Start
 
@@ -61,6 +111,7 @@ Configure `apps/api/.env`:
 
 ```dotenv
 DATABASE_URL="postgresql://app:app@127.0.0.1:5433/appdb?schema=public"
+DIRECT_URL="postgresql://app:app@127.0.0.1:5433/appdb?schema=public"
 TEST_DATABASE_URL="postgresql://app:app@127.0.0.1:5433/appdb_test?schema=public"
 JWT_SECRET=""
 RESEND_API_KEY="sua-chave-do-resend"

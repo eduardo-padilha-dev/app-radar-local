@@ -490,17 +490,16 @@ impede outra concessão para o mesmo pedido.
 
 | Ambiente | Onde roda | Como conecta |
 | :--- | :--- | :--- |
-| Local | PostgreSQL 16.x em Docker; banco de testes separado quando necessário | `DATABASE_URL` no `.env` ignorado; testes apontam para o banco de testes |
-| CI | PostgreSQL 16.x em container no GitHub Actions | `DATABASE_URL` e credenciais efêmeras injetadas pelo workflow, sem valores versionados |
-| Produção | PostgreSQL 16.x no Neon, São Paulo | `DATABASE_URL` nos secrets da hospedagem; pooling para a aplicação |
+| Local | PostgreSQL 16.x em Docker; banco de testes separado | `DATABASE_URL` e `DIRECT_URL` no `.env` apontam para o mesmo banco local. Os testes usam `TEST_DATABASE_URL` para a API e para as migrations da suíte. |
+| CI | PostgreSQL 16.x em container no GitHub Actions | `DATABASE_URL`, `DIRECT_URL` e `TEST_DATABASE_URL` apontam para o banco efêmero criado pelo workflow. |
+| Produção | Banco `appdb` em PostgreSQL 16 no Neon, AWS São Paulo (`aws-sa-east-1`) | A API no Render (Virgínia) usa `DATABASE_URL` com pooler. O Prisma CLI usa `DIRECT_URL` para migrations. As duas credenciais ficam nas variáveis de ambiente da API no Render. |
 
-Docker local na Atividade 08; nuvem no deploy. Não provisionar agora. Se migrations
-exigirem conexão separada, usar `DIRECT_URL`, com valor somente no ambiente.
-Migrations versionadas serão a fonte das alterações de schema pelas histórias.
+O build da API aplica as migrations versionadas com `prisma migrate deploy`.
 
 No setup, `docker-compose.yml` usa `postgres:16`, volume persistente e publicação
 somente em `127.0.0.1:5433`, pois a porta 5432 já está ocupada por outro projeto.
-O `.env` da API acompanha a porta 5433; o schema nasce sem modelos e sem migrations.
+O `.env` da API acompanha a porta 5433. As migrations criam o schema do projeto
+em um banco vazio.
 
 Referências: [Neon: versões](https://neon.com/docs/reference/compatibility),
 [regiões](https://neon.com/docs/introduction/regions).
@@ -512,7 +511,7 @@ telefones e dois campos de site, um Instagram. Comprova retorno local, sem
 comprovar cobertura completa ou atualização. PRD ajustado com aprovação do aluno;
 link de navegação ao Google Maps não o torna fonte dos dados.
 
-Variáveis previstas, sem valores: `DATABASE_URL`, `DIRECT_URL` quando necessária,
+Variáveis previstas, sem valores: `DATABASE_URL`, `DIRECT_URL`,
 `JWT_SECRET`, `GEOAPIFY_API_KEY`, `PAGAMENTO_ACCESS_TOKEN`,
 `PAGAMENTO_PUBLIC_KEY`, `PAGAMENTO_WEBHOOK_SECRET`, `RESEND_API_KEY`,
 `EMAIL_FROM`, `WEB_URL`, `CORS_ORIGIN` e `VITE_API_URL`. A API fornece a

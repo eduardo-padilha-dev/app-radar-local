@@ -35,6 +35,6 @@ export default function setupDatabase() {
       'migrate',
       'deploy',
     ],
-    { cwd: root, env: { ...process.env, DATABASE_URL: url }, stdio: 'pipe' },
+    { cwd: root, env: { ...process.env, DIRECT_URL: url }, stdio: 'pipe' },
   );
 }
