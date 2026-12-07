@@ -14,9 +14,8 @@ A negociação acontece fora da plataforma.
 O produto prevê uma demonstração limitada e um plano de acesso por 30 dias,
 com renovação manual. Preço e limites do plano ainda estão em definição.
 
-**Etapa atual:** fundação do monorepo — Atividade 08.
-API e frontend de demonstração, sem funcionalidades de negócio. O banco de
-desenvolvimento nasce vazio, sem modelos Prisma nem migrations.
+O monorepo contém cadastro de desenvolvedores, confirmação de e-mail e login
+com sessão. As migrations do Prisma criam o schema a partir de um banco vazio.
 
 ## Autores
 
@@ -43,7 +42,35 @@ desenvolvimento nasce vazio, sem modelos Prisma nem migrations.
 
 ## Em produção
 
-A partir da Entrega 3.
+Publicação em preparação para a Atividade 15.
+
+No Neon, crie um projeto com PostgreSQL 16 em AWS São Paulo. No Render, use
+a raiz do monorepo e Node.js 24 para os dois serviços.
+
+| Serviço | Build | Start ou pasta de publicação |
+| --- | --- | --- |
+| API (Web Service Free) | `npm ci --include=dev && cd apps/api && npx prisma generate && npx prisma migrate deploy && npm run build` | `npm run start:prod -w apps/api` |
+| Frontend (Static Site) | `npm ci --include=dev && npm run build -w apps/web` | `apps/web/dist` |
+
+No frontend, configure `VITE_API_URL` com a URL pública da API antes do build e
+adicione um rewrite de `/*` para `/index.html`. Na API, configure as variáveis
+pelo painel do serviço.
+
+| Variável da API | Valor |
+| --- | --- |
+| `DATABASE_URL` | URL do Neon com pooler para as consultas da aplicação |
+| `DIRECT_URL` | URL direta do Neon para a CLI do Prisma |
+| `JWT_SECRET` | Segredo novo e exclusivo para o deploy |
+| `RESEND_API_KEY` | Chave do Resend para envio de e-mails |
+| `EMAIL_FROM` | Remetente de um domínio verificado no Resend |
+| `CORS_ORIGIN`, `WEB_URL` | URL HTTPS pública do frontend |
+
+Para manter a sessão com `SameSite=Lax`, use endereços HTTPS no mesmo domínio
+registrável, como `app.example.com` e `api.example.com`. Dois endereços padrão
+`*.onrender.com` são sites distintos para o navegador.
+
+Valide o Swagger em `/docs`, o cadastro, a confirmação por e-mail, o login e a
+recarga de uma rota interna do frontend.
 
 ## Quick Start
 
@@ -61,6 +88,7 @@ Configure `apps/api/.env`:
 
 ```dotenv
 DATABASE_URL="postgresql://app:app@127.0.0.1:5433/appdb?schema=public"
+DIRECT_URL="postgresql://app:app@127.0.0.1:5433/appdb?schema=public"
 TEST_DATABASE_URL="postgresql://app:app@127.0.0.1:5433/appdb_test?schema=public"
 JWT_SECRET=""
 RESEND_API_KEY="sua-chave-do-resend"
