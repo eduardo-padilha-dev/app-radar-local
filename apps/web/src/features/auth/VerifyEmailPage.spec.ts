@@ -20,9 +20,10 @@ it("sets the referrer policy before loading the initial resources", () => {
   );
 });
 
-it("confirms the email when the user opens the registration link", async () => {
+it.each(["/verify-email", "/confirmar-email"])("confirms the email from a link to %s", async (path) => {
   const token = "A".repeat(43);
-  const link = new URL(`https://web.example/confirmar-email?token=${token}`);
+  const search = `?token=${token}`;
+  const hash = "#resultado";
   const fetchMock = vi.fn<typeof fetch>().mockImplementation(async () => {
     return new Response(JSON.stringify({ data: { status: "confirmed" } }), { status: 200 });
   });
@@ -31,7 +32,7 @@ it("confirms the email when the user opens the registration link", async () => {
     history: createMemoryHistory(),
     routes: existingRouter.options.routes,
   });
-  await router.push(link.pathname + link.search);
+  await router.push(path + search + hash);
   await router.isReady();
   const page = mount(App, { global: { plugins: [router] } });
   try {
@@ -39,7 +40,7 @@ it("confirms the email when the user opens the registration link", async () => {
 
     expect(page.get("[role=status]").text()).toBe("E-mail confirmado");
     expect(page.get("header img").attributes("alt")).toBe("");
-    expect(page.get('a[href="/entrar"]').text()).toBe("Entrar na conta");
+    expect(page.get('a[href="/login"]').text()).toBe("Entrar na conta");
     expect(fetchMock).toHaveBeenCalledExactlyOnceWith(
       expect.stringMatching(/\/auth\/verify-email$/),
       expect.objectContaining({
@@ -48,7 +49,7 @@ it("confirms the email when the user opens the registration link", async () => {
         body: JSON.stringify({ token }),
       }),
     );
-    expect(router.currentRoute.value.fullPath).toBe(link.pathname + link.search);
+    expect(router.currentRoute.value.fullPath).toBe("/verify-email" + search + hash);
   } finally {
     page.unmount();
   }
@@ -57,7 +58,7 @@ it("confirms the email when the user opens the registration link", async () => {
 it("identifies a missing token as invalid without contacting the API", async () => {
   const fetchMock = vi.fn<typeof fetch>();
   vi.stubGlobal("fetch", fetchMock);
-  const page = await openVerificationPage("/confirmar-email");
+  const page = await openVerificationPage("/verify-email");
   try {
     expect(page.get("[role=alert]").text()).toBe("O link de confirmação é inválido.");
     expect(page.text()).not.toContain("Reenviar link de confirmação");
@@ -74,7 +75,7 @@ it("identifies an invalid link reported by the API", async () => {
       return new Response(JSON.stringify({ code: "VERIFICATION_LINK_INVALID" }), { status: 400 });
     }),
   );
-  const page = await openVerificationPage("/confirmar-email?token=invalid");
+  const page = await openVerificationPage("/verify-email?token=invalid");
   try {
     expect(page.get("[role=alert]").text()).toBe("O link de confirmação é inválido.");
     expect(page.text()).not.toContain("Reenviar link de confirmação");
@@ -88,7 +89,7 @@ it("identifies an expired link and offers resend with an email field", async () 
     return new Response(JSON.stringify({ code: "VERIFICATION_LINK_EXPIRED" }), { status: 410 });
   });
   vi.stubGlobal("fetch", fetchMock);
-  const page = await openVerificationPage("/confirmar-email?token=" + "A".repeat(43));
+  const page = await openVerificationPage("/verify-email?token=" + "A".repeat(43));
   try {
     expect(page.get("[role=alert]").text()).toBe("O link de confirmação expirou.");
     expect(page.get("summary").text()).toBe("Reenviar link de confirmação");
@@ -110,7 +111,7 @@ it("requests a new link from the expired link page and shows a generic response"
       new Response(JSON.stringify({ data: { retryAfterSeconds: 60 } }), { status: 202 }),
     );
   vi.stubGlobal("fetch", fetchMock);
-  const page = await openVerificationPage("/confirmar-email?token=" + "A".repeat(43));
+  const page = await openVerificationPage("/verify-email?token=" + "A".repeat(43));
   try {
     await page.get("summary").trigger("click");
     await page.get("#resend-email").setValue("ana@example.com");
@@ -149,7 +150,7 @@ it("allows another resend from an expired link 60 seconds after losing the respo
       new Response(JSON.stringify({ data: { retryAfterSeconds: 60 } }), { status: 202 }),
     );
   vi.stubGlobal("fetch", fetchMock);
-  const page = await openVerificationPage("/confirmar-email?token=" + "A".repeat(43));
+  const page = await openVerificationPage("/verify-email?token=" + "A".repeat(43));
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   try {
     await page.get("summary").trigger("click");
@@ -206,7 +207,7 @@ it.each([
       return new Response(JSON.stringify({ data: { status } }), { status: 200 });
     });
   vi.stubGlobal("fetch", fetchMock);
-  const page = await openVerificationPage("/confirmar-email?token=" + token);
+  const page = await openVerificationPage("/verify-email?token=" + token);
   try {
     expect(page.get("[role=alert]").text()).toBe("Não foi possível confirmar o e-mail.");
     const retry = page.get("button");
@@ -237,7 +238,7 @@ it("shows the saved confirmation when the original link is reopened", async () =
       return new Response(JSON.stringify({ data: { status: "already-confirmed" } }), { status: 200 });
     }),
   );
-  const page = await openVerificationPage("/confirmar-email?token=" + "A".repeat(43));
+  const page = await openVerificationPage("/verify-email?token=" + "A".repeat(43));
   try {
     expect(page.get("[role=status]").text()).toBe("E-mail já confirmado");
   } finally {

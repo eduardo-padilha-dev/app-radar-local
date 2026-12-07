@@ -160,12 +160,12 @@ API em <http://localhost:3000> e `npm run web` para iniciar o frontend em
 
 ### Entrar na conta e consultar a API pelo Swagger
 
-1. Em um banco novo, crie uma conta em [Criar conta](http://localhost:5173/criar-conta).
+1. Em um banco novo, crie uma conta em [Criar conta](http://localhost:5173/register).
    Para demonstrar a confirmação de e-mail, use um endereço que você possa
    acessar e abra o link recebido. Se o link expirar ou o envio inicial ficar
    sem confirmação, solicite outro na tela de confirmação. O login e a gestão
    de sessões também funcionam enquanto o e-mail está pendente.
-2. Abra [Entrar](http://localhost:5173/entrar), informe o e-mail e a senha e
+2. Abra [Entrar](http://localhost:5173/login), informe o e-mail e a senha e
    confirme que a área privada abriu. A API entrega o JWT no cookie
    `HttpOnly` `radar_session`, que o navegador guarda e envia automaticamente.
 3. Na mesma janela ou perfil do navegador, abra o [Swagger](http://localhost:3000/docs/).

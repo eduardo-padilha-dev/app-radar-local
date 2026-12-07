@@ -6,7 +6,7 @@ import { getSession, logout, type SessionProfile } from "./session.service";
 type SessionState =
   | { status: "verified"; profile: SessionProfile }
   | { status: "checking" }
-  | { status: "failed" }
+  | { status: "failed"; expired: boolean }
   | { status: "signed-out" };
 
 export function usePrivateSession(initialProfile: SessionProfile) {
@@ -42,12 +42,13 @@ export function usePrivateSession(initialProfile: SessionProfile) {
       }
     } catch (error) {
       if (!isPrivateAreaActive() || state.value.status !== "checking") return;
-      if (error instanceof HttpError && error.statusCode === 401) {
+      const expired = error instanceof HttpError && error.statusCode === 401;
+      if (expired) {
         // The private area must offer a retry if navigation leaves it active.
         await router.replace({ name: "login" }).catch(() => undefined);
       }
       if (isPrivateAreaActive() && state.value.status === "checking") {
-        state.value = { status: "failed" };
+        state.value = { status: "failed", expired };
       }
     }
   }

@@ -65,7 +65,7 @@ describe('email verification', () => {
       .expect(201);
     expect(send).toHaveBeenCalledExactlyOnceWith(email, expect.any(String));
     const link = new URL(send.mock.calls[0]![1]);
-    expect(link.pathname).toBe('/confirmar-email');
+    expect(link.pathname).toBe('/verify-email');
     const token = link.searchParams.get('token');
     expect(token).toBeTruthy();
     return token;
@@ -373,7 +373,7 @@ describe('email verification', () => {
       expect(recipient).toBe(email);
       expect(newLink).not.toBe(send.mock.calls[0]![1]);
       const link = new URL(newLink);
-      expect(link.pathname).toBe('/confirmar-email');
+      expect(link.pathname).toBe('/verify-email');
       const token = link.searchParams.get('token')!;
       expect(token).toBeTruthy();
       const tokenHash = createHash('sha256').update(token).digest('hex');

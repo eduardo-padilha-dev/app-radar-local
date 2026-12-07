@@ -8,7 +8,7 @@ import type { CheckoutOrderDetails } from "./checkout.service";
 
 const profile = { id: "user-1", name: "Ana", role: "DEVELOPER" };
 const orderPath = "/checkout/orders";
-const checkoutPath = "/area-privada/checkout";
+const checkoutPath = "/dashboard/checkout";
 const order = { id: "order-1", amount: "9.90", currency: "BRL", status: "OPEN" } as const;
 const renewalId = "order-2";
 const expiry = "2030-05-27T15:00:00.000Z";
@@ -85,7 +85,7 @@ function failTabStorageWrite(submissionKey: string) {
 }
 
 async function openCheckout() {
-  await router.push("/area-privada");
+  await router.push("/dashboard");
   await flushPromises();
   await page!.get('a[href="' + checkoutPath + '"]').trigger("click");
   await flushPromises();
@@ -94,7 +94,7 @@ async function openCheckout() {
 }
 
 async function reloadCheckout() {
-  await router.push("/area-privada");
+  await router.push("/dashboard");
   await flushPromises();
   page?.unmount();
   page = mount(App, { attachTo: document.body, global: { plugins: [router] } });
@@ -150,7 +150,7 @@ beforeEach(async () => {
     throw new Error("Unexpected request " + path);
   });
   vi.stubGlobal("fetch", fetchApi);
-  await router.push("/entrar");
+  await router.push("/login");
   page = mount(App, { attachTo: document.body, global: { plugins: [router] } });
   await flushPromises();
 });
@@ -377,7 +377,7 @@ it("preserves each tab's submission key after both requests fail before reaching
     history: createMemoryHistory(),
     routes: [
       { path: checkoutPath, name: "checkout", component: CheckoutPage },
-      { path: "/area-privada", name: "private-area", component: { template: "<div />" } },
+      { path: "/dashboard", name: "private-area", component: { template: "<div />" } },
     ],
   });
   const mountOtherTab = async () => {
@@ -534,7 +534,7 @@ it("recovers a local payment in a new tab after shared metadata was overwritten 
     history: createMemoryHistory(),
     routes: [
       { path: checkoutPath, name: "checkout", component: CheckoutPage },
-      { path: "/area-privada", name: "private-area", component: { template: "<div />" } },
+      { path: "/dashboard", name: "private-area", component: { template: "<div />" } },
     ],
   });
   await tabRouter.push(checkoutPath);
@@ -623,7 +623,7 @@ it("consults a conflicting replay without discarding another tab's submission", 
 
 it("resumes the same order on reload and after sign-in, including payment confirmed while away", async () => {
   await openCheckout();
-  await router.push("/area-privada");
+  await router.push("/dashboard");
   await flushPromises();
   details = {
     ...details,
@@ -637,7 +637,7 @@ it("resumes the same order on reload and after sign-in, including payment confir
   expect(createBrick).toHaveBeenCalledTimes(1);
 
   signedIn = false;
-  await router.push("/entrar");
+  await router.push("/login");
   await router.push(checkoutPath);
   await flushPromises();
   expect(page!.get("h1").text()).toBe("Entre no Radar Local");
@@ -688,7 +688,7 @@ it.each([
 
   page?.unmount();
   window.sessionStorage.clear();
-  await router.push("/entrar");
+  await router.push("/login");
   details = { ...order, status: "PAID", latestPayment: approved, accessExpiresAt: expiry };
   signedIn = !expiredSession;
   page = mount(App, { attachTo: document.body, global: { plugins: [router] } });
@@ -773,7 +773,7 @@ it("recovers the paid renewal when local storage still points to the previous pa
   page?.unmount();
   window.sessionStorage.clear();
   setItem.mockClear();
-  await router.push("/entrar");
+  await router.push("/login");
   details = {
     ...order,
     id: renewalId,
@@ -862,8 +862,8 @@ it.each(["503", "network"])("keeps the last paid confirmation when the latest lo
 });
 
 it.each([
-  { failure: "expired session", destination: "/entrar" },
-  { failure: "changed account", destination: "/area-privada" },
+  { failure: "expired session", destination: "/login" },
+  { failure: "changed account", destination: "/dashboard" },
 ])("keeps the paid order private after a latest lookup with $failure", async ({ failure, destination }) => {
   details = { ...order, status: "PAID", latestPayment: approved, accessExpiresAt: previousExpiry };
   orderExists = true;
@@ -881,7 +881,7 @@ it.each([
     return fetchCheckout(input, init);
   });
 
-  await router.push("/area-privada");
+  await router.push("/dashboard");
   await flushPromises();
   await router.push(checkoutPath);
   await flushPromises();

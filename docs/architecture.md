@@ -582,8 +582,8 @@ HTTP 204 sem corpo para administrador, HTTP 403 para desenvolvedor com
 sessão válida e HTTP 401 quando a sessão é ausente ou inválida. Os três
 status constam no Swagger.
 
-No Vue, `/entrar` abre a sessão e o roteador consulta a API antes de mostrar
-`/area-privada`. A área aberta revalida a sessão ao recuperar o foco e
+No Vue, `/login` abre a sessão e o roteador consulta a API antes de mostrar
+`/dashboard`. A área aberta revalida a sessão ao recuperar o foco e
 encaminha ao login ao receber `401`. Quando a saída fica sem confirmação,
 a tela oculta o perfil e permite repetir o logout. A US09 integrará a
 operação interna de desativação à gestão administrativa.

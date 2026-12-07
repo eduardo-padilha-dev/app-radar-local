@@ -64,7 +64,7 @@ describe("registration page", () => {
       history: createMemoryHistory(),
       routes: existingRouter.options.routes,
     });
-    await router.push("/criar-conta");
+    await router.push("/register");
     await router.isReady();
     const page = mount(App, { global: { plugins: [router] } });
     try {
@@ -118,7 +118,7 @@ describe("registration page", () => {
       history: createMemoryHistory(),
       routes: existingRouter.options.routes,
     });
-    await router.push("/criar-conta");
+    await router.push("/register");
     await router.isReady();
     const page = mount(App, { attachTo: document.body, global: { plugins: [router] } });
     try {
@@ -382,7 +382,7 @@ describe("registration page", () => {
         history: createMemoryHistory(),
         routes: existingRouter.options.routes,
       });
-      await router.push("/criar-conta");
+      await router.push("/register");
       await router.isReady();
       return mount(App, { global: { plugins: [router] } });
     }
@@ -429,7 +429,7 @@ describe("registration page", () => {
       history: createMemoryHistory(),
       routes: existingRouter.options.routes,
     });
-    await router.push("/criar-conta");
+    await router.push("/register");
     await router.isReady();
     const page = mount(App, { global: { plugins: [router] } });
     await flushPromises();
@@ -468,9 +468,9 @@ describe("registration page", () => {
       "Conta criada. Confira seu e-mail para confirmar o cadastro.",
     );
     expect(page.get(".access-intro").text()).toBe("Enviamos um link para ana@example.com.");
-    expect(router.currentRoute.value.path).toBe("/criar-conta");
+    expect(router.currentRoute.value.path).toBe("/register");
     expect(storage).not.toHaveBeenCalled();
-    expect(page.get('a[href="/entrar"]').text()).toBe("Voltar para entrar");
+    expect(page.get('a[href="/login"]').text()).toBe("Voltar para entrar");
     expect(page.get("button").text()).toBe("Reenviar link de confirmação");
     page.unmount();
     storage.mockRestore();

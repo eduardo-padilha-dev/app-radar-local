@@ -50,13 +50,13 @@ it("renders the authenticated account’s sessions, dates, and current device", 
   });
   vi.stubGlobal("fetch", fetchMock);
 
-  await router.push("/entrar");
-  await router.push("/area-privada");
+  await router.push("/login");
+  await router.push("/dashboard");
   const page = mount(App, { global: { plugins: [router] } });
   try {
     await flushPromises();
 
-    expect(page.get("h2").text()).toBe("Minhas sessões");
+    expect(page.get("#sessions-heading").text()).toBe("Minhas sessões");
     const rows = page.findAll("li");
     expect(rows).toHaveLength(3);
     expect(rows[0]?.text()).toContain("Ativa");
@@ -87,8 +87,8 @@ it("offers revocation only for another active session and reloads the list on su
   });
   vi.stubGlobal("fetch", fetchMock);
 
-  await router.push("/entrar");
-  await router.push("/area-privada");
+  await router.push("/login");
+  await router.push("/dashboard");
   const page = mount(App, { global: { plugins: [router] } });
   try {
     await flushPromises();
@@ -99,6 +99,7 @@ it("offers revocation only for another active session and reloads the list on su
     expect(revoke.text()).toBe("Revogar");
     await revoke.trigger("click");
     expect(revoke.attributes("disabled")).toBeDefined();
+    expect(revoke.text()).toBe("Revogando…");
     await revoke.trigger("click");
 
     expect(fetchMock).toHaveBeenLastCalledWith(
@@ -111,6 +112,7 @@ it("offers revocation only for another active session and reloads the list on su
 
     const updatedRows = page.findAll("li");
     expect(updatedRows[3]?.text()).toContain("Revogada");
+    expect(page.get('[role="status"]').text()).toBe("Sessão revogada.");
     expect(page.findAll("li button").some((button) => button.text() === "Revogar")).toBe(false);
     expect(updatedRows[0]?.text()).toContain("Sessão atual");
     expect(fetchMock).toHaveBeenLastCalledWith(
@@ -136,8 +138,8 @@ it("removes an ended session and reloads the list on success", async () => {
   });
   vi.stubGlobal("fetch", fetchMock);
 
-  await router.push("/entrar");
-  await router.push("/area-privada");
+  await router.push("/login");
+  await router.push("/dashboard");
   const page = mount(App, { global: { plugins: [router] } });
   try {
     await flushPromises();
@@ -149,6 +151,7 @@ it("removes an ended session and reloads the list on success", async () => {
     const remove = rows[1]!.get("button");
     await remove.trigger("click");
     expect(remove.attributes("disabled")).toBeDefined();
+    expect(remove.text()).toBe("Removendo…");
     await remove.trigger("click");
 
     expect(fetchMock).toHaveBeenLastCalledWith(
@@ -163,6 +166,7 @@ it("removes an ended session and reloads the list on success", async () => {
     expect(updatedRows).toHaveLength(3);
     expect(updatedRows[0]?.text()).toContain("Sessão atual");
     expect(updatedRows[1]?.text()).toContain("Vencida");
+    expect(page.get('[role="status"]').text()).toBe("Sessão removida.");
     expect(updatedRows[2]?.text()).toContain("Revogar");
     expect(page.text()).not.toContain("Revogada");
     expect(fetchMock).toHaveBeenLastCalledWith(
@@ -173,6 +177,136 @@ it("removes an ended session and reloads the list on success", async () => {
   } finally {
     page.unmount();
     removal.resolve(new Response(null, { status: 204 }));
+  }
+});
+
+it.each([
+  { action: "Revogar", method: "PATCH", targetStatus: "active", confirmation: "Sessão revogada." },
+  { action: "Remover", method: "DELETE", targetStatus: "revoked", confirmation: "Sessão removida." },
+])("keeps the confirmation of $action while the list is loading, fails and recovers", async ({
+  action, method, targetStatus, confirmation,
+}) => {
+  const current = managedSessions[0]!;
+  const target = { ...managedSessions[1]!, status: targetStatus };
+  const updatedSessions = method === "PATCH" ? [current, { ...target, status: "revoked" }] : [current];
+  const listRefresh = deferResponse();
+  const profileRetry = deferResponse();
+  const listRetry = deferResponse();
+  let listRequests = 0;
+  const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (input, init) => {
+    if (init?.method === method) return new Response(null, { status: 204 });
+    if (String(input).endsWith("/auth/sessions")) {
+      const responses = [
+        () => sessionList(profile.id, [current, target]),
+        () => listRefresh.promise,
+        () => listRetry.promise,
+      ];
+      return responses[listRequests++]!();
+    }
+    return profileRetry.promise;
+  }).mockResolvedValueOnce(validSession());
+  vi.stubGlobal("fetch", fetchMock);
+
+  await router.push("/login");
+  await router.push("/dashboard");
+  const page = mount(App, { global: { plugins: [router] } });
+  try {
+    await flushPromises();
+    const button = page.findAll("li")[1]!.get("button");
+    expect(button.text()).toBe(action);
+    await button.trigger("click");
+    await flushPromises();
+    const sessions = () => page.get('section[aria-labelledby="sessions-heading"]');
+    const statusMessages = () => sessions().findAll('[role="status"]').map((status) => status.text());
+    expect.soft(statusMessages()).toEqual([confirmation, "Consultando suas sessões…"]);
+    expect(page.findAll("li")).toHaveLength(0);
+
+    listRefresh.resolve(new Response(null, { status: 503 }));
+    await flushPromises();
+    expect.soft(statusMessages()).toEqual([confirmation]);
+    expect(sessions().get('[role="alert"]').text()).toBe("Não foi possível consultar suas sessões.");
+    const retry = sessions().get("button");
+    expect(retry.text()).toBe("Consultar novamente");
+    await retry.trigger("click");
+    expect(page.get('[role="status"]').text()).toBe("Verificando sua sessão…");
+    expect(page.text()).not.toContain(confirmation);
+
+    profileRetry.resolve(validSession());
+    await flushPromises();
+    expect.soft(statusMessages()).toEqual([confirmation, "Consultando suas sessões…"]);
+    listRetry.resolve(sessionList(profile.id, updatedSessions));
+    await flushPromises();
+
+    expect.soft(statusMessages()).toEqual([confirmation]);
+    expect(sessions().find('[role="alert"]').exists()).toBe(false);
+    expect(sessions().findAll("li")).toHaveLength(updatedSessions.length);
+    expect(sessions().findAll("li button").map((control) => control.text())).toEqual(
+      method === "PATCH" ? ["Remover"] : [],
+    );
+    expect(fetchMock.mock.calls.map(([, init]) => init?.method)).toEqual([
+      "GET", "GET", method, "GET", "GET", "GET",
+    ]);
+  } finally {
+    page.unmount();
+    listRefresh.resolve(sessionList(profile.id));
+    profileRetry.resolve(validSession());
+    listRetry.resolve(sessionList(profile.id));
+  }
+});
+
+it.each([
+  { event: "a temporary verification failure", status: 503, retainConfirmation: true },
+  { event: "account switch", status: 200, retainConfirmation: false },
+  { event: "session expiry", status: 401, retainConfirmation: false },
+])("handles the previous confirmation after $event", async ({ status, retainConfirmation }) => {
+  const otherProfile = { ...profile, id: "user-2", name: "Marina" };
+  let verifiedProfile = profile;
+  let removed = false;
+  const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (input, init) => {
+    if (init?.method === "DELETE") {
+      removed = true;
+      return new Response(null, { status: 204 });
+    }
+    if (String(input).endsWith("/auth/sessions")) {
+      return sessionList(verifiedProfile.id, removed ? managedSessions.slice(0, 1) : managedSessions.slice(0, 2));
+    }
+    return validSession(verifiedProfile);
+  });
+  vi.stubGlobal("fetch", fetchMock);
+
+  await router.push("/login");
+  await router.push("/dashboard");
+  const page = mount(App, { global: { plugins: [router] } });
+  const restoreLogin = router.beforeEach((to) => to.name !== "login");
+  try {
+    await flushPromises();
+    await page.findAll("li")[1]!.get("button").trigger("click");
+    await flushPromises();
+    expect(page.get('[role="status"]').text()).toBe("Sessão removida.");
+
+    if (status === 200) {
+      verifiedProfile = otherProfile;
+    } else {
+      fetchMock.mockResolvedValueOnce(new Response(null, { status }));
+    }
+    window.dispatchEvent(new Event("focus"));
+    await flushPromises();
+
+    expect(page.get(status === 200 ? "#account-name" : '[role="alert"]').text()).toBe(
+      status === 200 ? "Marina" : "Não foi possível verificar sua sessão.",
+    );
+    expect(page.text()).not.toContain("Sessão removida.");
+
+    verifiedProfile = profile;
+    window.dispatchEvent(new Event("focus"));
+    await flushPromises();
+    expect(page.get("#account-name").text()).toBe("Ana");
+    expect(page.findAll("li")).toHaveLength(1);
+    expect(page.text().includes("Sessão removida.")).toBe(retainConfirmation);
+    expect(fetchMock.mock.calls.filter(([, init]) => init?.method === "DELETE")).toHaveLength(1);
+  } finally {
+    restoreLogin();
+    page.unmount();
   }
 });
 
@@ -204,8 +338,8 @@ it.each([
     return validSession();
   });
   vi.stubGlobal("fetch", fetchMock);
-  await router.push("/entrar");
-  await router.push("/area-privada");
+  await router.push("/login");
+  await router.push("/dashboard");
   const page = mount(App, { global: { plugins: [router] } });
   try {
     await flushPromises();
@@ -257,8 +391,8 @@ it.each([
       return validSession();
     });
     vi.stubGlobal("fetch", fetchMock);
-    await router.push("/entrar");
-    await router.push("/area-privada");
+    await router.push("/login");
+    await router.push("/dashboard");
     const page = mount(App, { global: { plugins: [router] } });
 
     try {
@@ -290,7 +424,7 @@ it.each([
         await flushPromises();
       }
 
-      expect(router.currentRoute.value.path).toBe("/area-privada");
+      expect(router.currentRoute.value.path).toBe("/dashboard");
       expect(page.text()).toContain(`Olá, ${newProfile.name}.`);
       expect(page.findAll("li")).toHaveLength(3);
     } finally {
@@ -322,8 +456,8 @@ it.each([
   });
   vi.stubGlobal("fetch", fetchMock);
 
-  await router.push("/entrar");
-  await router.push("/area-privada");
+  await router.push("/login");
+  await router.push("/dashboard");
   const page = mount(App, { global: { plugins: [router] } });
   try {
     await flushPromises();
@@ -388,15 +522,15 @@ it.each([true, false])(
     fetchMock.mockResolvedValueOnce(validSession());
     vi.stubGlobal("fetch", fetchMock);
 
-    await router.push("/entrar");
-    await router.push("/area-privada");
+    await router.push("/login");
+    await router.push("/dashboard");
     const page = mount(App, { global: { plugins: [router] } });
     try {
       await flushPromises();
       await page.findAll("li")[1]!.get("button").trigger("click");
       window.dispatchEvent(new Event("focus"));
       await flushPromises();
-      expect(page.get("main > p").text()).toBe(`Olá, ${account.name}.`);
+      expect(page.get("#account-name").text()).toBe(account.name);
       expect(listRequests).toBe(2);
       expect(page.findAll("li")).toHaveLength(focusSessions.length);
 
@@ -443,8 +577,8 @@ it("explains a removal refusal and refreshes the still-active session", async ()
   });
   vi.stubGlobal("fetch", fetchMock);
 
-  await router.push("/entrar");
-  await router.push("/area-privada");
+  await router.push("/login");
+  await router.push("/dashboard");
   const page = mount(App, { global: { plugins: [router] } });
   try {
     await flushPromises();
@@ -506,8 +640,8 @@ it.each([
     fetchMock.mockResolvedValueOnce(validSession());
     vi.stubGlobal("fetch", fetchMock);
 
-    await router.push("/entrar");
-    await router.push("/area-privada");
+    await router.push("/login");
+    await router.push("/dashboard");
     const page = mount(App, { global: { plugins: [router] } });
     try {
       await flushPromises();
@@ -515,6 +649,7 @@ it.each([
       expect(remove.text()).toBe("Remover");
       await remove.trigger("click");
       expect(remove.attributes("disabled")).toBeDefined();
+    expect(remove.text()).toBe("Removendo…");
 
       fetchMock.mockReturnValueOnce(focusCheck.promise);
       window.dispatchEvent(new Event("focus"));
@@ -557,7 +692,7 @@ it.each([
 
       retryCheck.resolve(validSession(confirmedProfile));
       await flushPromises();
-      expect(page.get("main > p").text()).toBe(`Olá, ${confirmedProfile.name}.`);
+      expect(page.get("#account-name").text()).toBe(confirmedProfile.name);
       expect(listRequests).toBe(2);
       expect(page.findAll('[role="alert"]').map((alert) => alert.text())).toEqual(
         sameAccount ? [removalRefusal] : [],
@@ -606,8 +741,8 @@ it.each([true, false])(
     fetchMock.mockResolvedValueOnce(validSession());
     vi.stubGlobal("fetch", fetchMock);
 
-    await router.push("/entrar");
-    await router.push("/area-privada");
+    await router.push("/login");
+    await router.push("/dashboard");
     const page = mount(App, { global: { plugins: [router] } });
     try {
       await flushPromises();
@@ -626,7 +761,7 @@ it.each([true, false])(
       expect(retry.text()).toBe("Tentar novamente");
       await retry.trigger("click");
       await flushPromises();
-      expect(page.get("main > p").text()).toBe("Olá, Ana.");
+      expect(page.get("#account-name").text()).toBe("Ana");
       expect(page.get('[role="alert"]').text()).toBe(removalRefusal);
 
       divergentList.resolve(sessionList(otherProfile.id, otherSessions));
@@ -642,7 +777,7 @@ it.each([true, false])(
       accountConfirmation.resolve(validSession(confirmedProfile));
       await flushPromises();
       expect(listRequests).toBe(3);
-      expect(page.get("main > p").text()).toBe(`Olá, ${confirmedProfile.name}.`);
+      expect(page.get("#account-name").text()).toBe(confirmedProfile.name);
       const rows = page.findAll("li");
       expect(rows.map((row) => row.get("time").attributes("datetime"))).toEqual(
         sameAccount ? [expiresAt, expiresAt, expiresAt] : [otherExpiry],
@@ -656,7 +791,7 @@ it.each([true, false])(
         .mockResolvedValueOnce(sessionList(profile.id, refreshedSessions));
       window.dispatchEvent(new Event("focus"));
       await flushPromises();
-      expect(page.get("main > p").text()).toBe("Olá, Ana.");
+      expect(page.get("#account-name").text()).toBe("Ana");
       expect(page.findAll("li")).toHaveLength(3);
       expect(page.findAll('[role="alert"]').map((alert) => alert.text())).toEqual(expectedAlerts);
     } finally {
@@ -676,8 +811,8 @@ it("requires a new login when listing sessions returns 401", async () => {
       : validSession(),
   ));
 
-  await router.push("/entrar");
-  await router.push("/area-privada");
+  await router.push("/login");
+  await router.push("/dashboard");
   const page = mount(App, { global: { plugins: [router] } });
   try {
     await flushPromises();
@@ -703,8 +838,8 @@ it("keeps account B’s sessions hidden while confirming B after the cookie chan
   });
   vi.stubGlobal("fetch", fetchMock);
 
-  await router.push("/entrar");
-  await router.push("/area-privada");
+  await router.push("/login");
+  await router.push("/dashboard");
   currentAccount = accountB;
   const page = mount(App, { global: { plugins: [router] } });
   try {
@@ -743,8 +878,8 @@ it("offers a manual query when the account changes again during confirmation", a
   });
   vi.stubGlobal("fetch", fetchMock);
 
-  await router.push("/entrar");
-  await router.push("/area-privada");
+  await router.push("/login");
+  await router.push("/dashboard");
   const page = mount(App, { global: { plugins: [router] } });
   try {
     await flushPromises();
@@ -776,8 +911,8 @@ it("discards an earlier list rejection after focus confirms another account", as
   });
   vi.stubGlobal("fetch", fetchMock);
 
-  await router.push("/entrar");
-  await router.push("/area-privada");
+  await router.push("/login");
+  await router.push("/dashboard");
   const page = mount(App, { global: { plugins: [router] } });
   try {
     await flushPromises();
@@ -808,13 +943,13 @@ it("ends the current session and requires a new login to reopen the private area
     .mockResolvedValueOnce(new Response(null, { status: 401 }));
   stubSessionFetch(fetchMock);
 
-  await router.push("/entrar");
-  await router.push("/area-privada");
+  await router.push("/login");
+  await router.push("/dashboard");
   const page = mount(App, { global: { plugins: [router] } });
   try {
-    expect(page.get("h1").text()).toBe("Área do desenvolvedor");
-    const logout = page.get("button");
-    expect(logout.text()).toBe("Sair");
+    expect(page.get("h1").text()).toBe("Minha conta");
+    const logout = page.get("#sign-out");
+    expect(logout.text()).toBe("Sair da conta");
     await logout.trigger("click");
     await flushPromises();
 
@@ -822,11 +957,11 @@ it("ends the current session and requires a new login to reopen the private area
       expect.stringMatching(/\/auth\/logout$/),
       expect.objectContaining({ method: "POST", credentials: "include" }),
     );
-    expect(router.currentRoute.value.path).toBe("/entrar");
+    expect(router.currentRoute.value.path).toBe("/login");
     expect(page.get("h1").text()).toBe("Entre no Radar Local");
 
-    await router.push("/area-privada");
-    expect(router.currentRoute.value.path).toBe("/entrar");
+    await router.push("/dashboard");
+    expect(router.currentRoute.value.path).toBe("/login");
     expect(page.get("h1").text()).toBe("Entre no Radar Local");
     expect(fetchMock).toHaveBeenCalledTimes(3);
   } finally {
@@ -856,11 +991,11 @@ it.each([
   });
   stubSessionFetch(fetchMock);
 
-  await router.push("/entrar");
-  await router.push("/area-privada");
+  await router.push("/login");
+  await router.push("/dashboard");
   const page = mount(App, { global: { plugins: [router] } });
   try {
-    await page.get("button").trigger("click");
+    await page.get("#sign-out").trigger("click");
     await flushPromises();
 
     expect(page.get('[role="alert"]').text()).toBe("Não foi possível sair da conta.");
@@ -886,7 +1021,7 @@ it.each([
     expect(router.currentRoute.value.name).toBe("login");
     expect(page.get("h1").text()).toBe("Entre no Radar Local");
 
-    await router.push("/area-privada");
+    await router.push("/dashboard");
     expect(router.currentRoute.value.name).toBe("login");
   } finally {
     page.unmount();
@@ -910,17 +1045,17 @@ it("requires a new login when the private area is reopened during logout", async
   });
   stubSessionFetch(fetchMock);
 
-  await router.push("/entrar");
-  await router.push("/area-privada");
+  await router.push("/login");
+  await router.push("/dashboard");
   const page = mount(App, { global: { plugins: [router] } });
   try {
-    const logoutButton = page.get("button");
+    const logoutButton = page.get("#sign-out");
     await logoutButton.trigger("click");
     expect(logoutButton.attributes("disabled")).toBeDefined();
     await logoutButton.trigger("click");
 
-    await router.push("/entrar");
-    const reopening = router.push("/area-privada");
+    await router.push("/login");
+    const reopening = router.push("/dashboard");
     await flushPromises();
     const profileVisibleWhileLoggingOut = page.text().includes("Olá, Ana.");
 
@@ -962,12 +1097,12 @@ it("preserves a new login submitted while the previous logout is pending", async
   });
   stubSessionFetch(fetchMock, () => currentProfile?.id ?? profile.id);
 
-  await router.push("/entrar");
-  await router.push("/area-privada");
+  await router.push("/login");
+  await router.push("/dashboard");
   const page = mount(App, { global: { plugins: [router] } });
   try {
-    await page.get("button").trigger("click");
-    await router.push("/entrar");
+    await page.get("#sign-out").trigger("click");
+    await router.push("/login");
 
     await page.get('input[type="email"]').setValue("marina@example.com");
     await page.get('input[type="password"]').setValue("original password");
@@ -990,28 +1125,49 @@ it("preserves a new login submitted while the previous logout is pending", async
 });
 
 it("keeps private content hidden if navigation after logout is blocked", async () => {
-  const fetchMock = vi
-    .fn<typeof fetch>()
-    .mockResolvedValueOnce(validSession())
-    .mockResolvedValueOnce(new Response(null, { status: 204 }));
-  stubSessionFetch(fetchMock);
+  let removed = false;
+  const logoutResponse = deferResponse();
+  const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (input, init) => {
+    const path = String(input);
+    if (path.endsWith("/auth/logout")) return logoutResponse.promise;
+    if (path.endsWith("/auth/sessions")) {
+      return sessionList(profile.id, removed ? managedSessions.slice(0, 1) : managedSessions.slice(0, 2));
+    }
+    if (init?.method === "DELETE") {
+      removed = true;
+      return new Response(null, { status: 204 });
+    }
+    return validSession();
+  });
+  vi.stubGlobal("fetch", fetchMock);
 
-  await router.push("/entrar");
-  await router.push("/area-privada");
+  await router.push("/login");
+  await router.push("/dashboard");
   const page = mount(App, { global: { plugins: [router] } });
   const restoreLogin = router.beforeEach((to) => to.name !== "login");
   try {
-    await page.get("button").trigger("click");
+    await flushPromises();
+    await page.findAll("li")[1]!.get("button").trigger("click");
+    await flushPromises();
+    expect(page.get('[role="status"]').text()).toBe("Sessão removida.");
+
+    await page.get("#sign-out").trigger("click");
+    expect(page.text()).not.toContain("Sessão removida.");
+    logoutResponse.resolve(new Response(null, { status: 204 }));
     await flushPromises();
 
     expect(router.currentRoute.value.name).toBe("private-area");
     expect(page.text()).not.toContain("Olá, Ana.");
-    expect(page.get('a[href="/entrar"]').text()).toBe("Entrar");
+    expect(page.text()).not.toContain("Sessão removida.");
+    expect(page.get('a[href="/login"]').text()).toBe("Entrar");
     window.dispatchEvent(new Event("focus"));
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls.map(([, init]) => init?.method)).toEqual([
+      "GET", "GET", "DELETE", "GET", "POST",
+    ]);
   } finally {
     restoreLogin();
     page.unmount();
+    logoutResponse.resolve(new Response(null, { status: 204 }));
   }
 });
 
@@ -1023,23 +1179,23 @@ it("requires a new login when an open private area is revisited after the sessio
     .mockResolvedValueOnce(new Response(null, { status: 401 }));
   stubSessionFetch(fetchMock);
 
-  await router.push("/entrar");
-  await router.push("/area-privada");
+  await router.push("/login");
+  await router.push("/dashboard");
   const page = mount(App, { global: { plugins: [router] } });
   try {
-    expect(page.get("h1").text()).toBe("Área do desenvolvedor");
+    expect(page.get("h1").text()).toBe("Minha conta");
     expect(fetchMock).toHaveBeenCalledTimes(1);
 
     window.dispatchEvent(new Event("focus"));
     await flushPromises();
-    expect(page.get("h1").text()).toBe("Área do desenvolvedor");
+    expect(page.get("h1").text()).toBe("Minha conta");
     expect(fetchMock).toHaveBeenCalledTimes(2);
 
     window.dispatchEvent(new Event("focus"));
     window.dispatchEvent(new Event("focus"));
 
     await vi.waitFor(() => {
-      expect(router.currentRoute.value.path).toBe("/entrar");
+      expect(router.currentRoute.value.path).toBe("/login");
       expect(page.get("h1").text()).toBe("Entre no Radar Local");
     });
     expect(fetchMock).toHaveBeenCalledTimes(3);
@@ -1070,8 +1226,8 @@ it.each([
     .mockReturnValueOnce(retryResponse);
   stubSessionFetch(fetchMock);
 
-  await router.push("/entrar");
-  await router.push("/area-privada");
+  await router.push("/login");
+  await router.push("/dashboard");
   const page = mount(App, { global: { plugins: [router] } });
   try {
     expect(page.text()).toContain("Olá, Ana.");
@@ -1079,7 +1235,7 @@ it.each([
     window.dispatchEvent(new Event("focus"));
     await flushPromises();
 
-    expect(router.currentRoute.value.path).toBe("/area-privada");
+    expect(router.currentRoute.value.path).toBe("/dashboard");
     expect(page.get('[role="alert"]').text()).toBe("Não foi possível verificar sua sessão.");
     expect(page.text()).not.toContain("Olá, Ana.");
 
@@ -1093,7 +1249,7 @@ it.each([
     completeRetry(validSession({ ...profile, name: "Ana Paula" }));
     await flushPromises();
 
-    expect(page.get("h1").text()).toBe("Área do desenvolvedor");
+    expect(page.get("h1").text()).toBe("Minha conta");
     expect(page.text()).toContain("Olá, Ana Paula.");
     expect(page.find('[role="alert"]').exists()).toBe(false);
     expect(fetchMock).toHaveBeenCalledTimes(3);
@@ -1132,7 +1288,7 @@ it.each([
     .mockResolvedValueOnce(validSession({ ...profile, name: "Ana Paula" }));
   stubSessionFetch(fetchMock);
 
-  await router.push("/area-privada");
+  await router.push("/dashboard");
   const page = mount(App, { global: { plugins: [router] } });
   try {
     expect(page.text()).toContain("Olá, Ana.");
@@ -1150,7 +1306,7 @@ it.each([
       restoreLogin();
     }
 
-    await page.get("button").trigger("click");
+    await page.get(".dashboard-session-state button").trigger("click");
     await flushPromises();
 
     expect(router.currentRoute.value.name).toBe("login");
@@ -1166,5 +1322,72 @@ it.each([
     expect(fetchMock).toHaveBeenCalledTimes(5);
   } finally {
     page.unmount();
+  }
+});
+
+it.each([
+  { role: "DEVELOPER", accountType: "Desenvolvedor", hasCheckout: true },
+  { role: "ADMIN", accountType: "Administrador", hasCheckout: false },
+])("shows the account, sessions and sign-out controls for $role", async ({ role, accountType, hasCheckout }) => {
+  stubSessionFetch(async () => validSession({ ...profile, role }));
+
+  await router.push("/login");
+  await router.push("/dashboard");
+  const page = mount(App, { global: { plugins: [router] } });
+  try {
+    await flushPromises();
+
+    expect(page.get("header").text()).toContain("Radar Local");
+    expect(page.get("header").text()).toContain("Ana");
+    expect(page.get("main h1").text()).toBe("Minha conta");
+    expect(page.get('section[aria-labelledby="account-details-heading"]').text()).toContain(accountType);
+    expect(page.get('section[aria-labelledby="sessions-heading"] h2').text()).toBe("Minhas sessões");
+    expect(page.get('section[aria-labelledby="sign-out-heading"] button').text()).toBe("Sair da conta");
+    expect(page.find('main a[href="/dashboard/checkout"]').exists()).toBe(hasCheckout);
+
+    const navigation = page.get('button[aria-controls="dashboard-navigation"]');
+    expect(navigation.attributes("aria-expanded")).toBe("false");
+    await navigation.trigger("click");
+    expect(navigation.attributes("aria-expanded")).toBe("true");
+    expect(page.get('#dashboard-navigation [aria-current="page"]').text()).toBe("Conta");
+  } finally {
+    page.unmount();
+  }
+});
+
+it("announces session list loading, error, retry and the empty result in the sessions card", async () => {
+  const initialList = deferResponse();
+  const refreshedList = deferResponse();
+  let listRequests = 0;
+  vi.stubGlobal("fetch", vi.fn<typeof fetch>().mockImplementation(async (input) => {
+    if (String(input).endsWith("/auth/sessions")) {
+      return ++listRequests === 1 ? initialList.promise : refreshedList.promise;
+    }
+    return validSession();
+  }));
+
+  await router.push("/login");
+  await router.push("/dashboard");
+  const page = mount(App, { global: { plugins: [router] } });
+  try {
+    const sessions = () => page.get('section[aria-labelledby="sessions-heading"]');
+    expect(sessions().get('[role="status"]').text()).toBe("Consultando suas sessões…");
+
+    initialList.resolve(new Response(null, { status: 503 }));
+    await flushPromises();
+    expect(sessions().get('[role="alert"]').text()).toBe("Não foi possível consultar suas sessões.");
+
+    await sessions().get("button").trigger("click");
+    await flushPromises();
+    expect(sessions().get('[role="status"]').text()).toBe("Consultando suas sessões…");
+
+    refreshedList.resolve(sessionList(profile.id));
+    await flushPromises();
+    expect(sessions().get('[role="status"]').text()).toBe("Nenhuma sessão encontrada.");
+    expect(sessions().find('[role="alert"]').exists()).toBe(false);
+  } finally {
+    page.unmount();
+    initialList.resolve(sessionList(profile.id));
+    refreshedList.resolve(sessionList(profile.id));
   }
 });

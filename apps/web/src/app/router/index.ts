@@ -11,6 +11,11 @@ declare module "vue-router" {
 const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
   routes: [
+    { path: "/entrar", redirect: { name: "login" } },
+    { path: "/criar-conta", redirect: { name: "register" } },
+    { path: "/confirmar-email", redirect: { name: "verify-email" } },
+    { path: "/area-privada", redirect: { name: "private-area" } },
+    { path: "/area-privada/checkout", redirect: { name: "checkout" } },
     {
       path: "/",
       name: "home",
@@ -25,12 +30,12 @@ const router = createRouter({
       component: () => import("../../views/AboutView.vue"),
     },
     {
-      path: "/entrar",
+      path: "/login",
       name: "login",
       component: () => import("../../features/auth/LoginPage.vue"),
     },
     {
-      path: "/area-privada",
+      path: "/dashboard",
       name: "private-area",
       component: () => import("../../features/auth/PrivateAreaPage.vue"),
       props: (route) => ({ profile: route.meta.sessionProfile }),
@@ -51,7 +56,7 @@ const router = createRouter({
     },
 
     {
-      path: "/area-privada/checkout",
+      path: "/dashboard/checkout",
       name: "checkout",
       component: () => import("../../features/payments/CheckoutPage.vue"),
       props: (route) => ({
@@ -72,12 +77,12 @@ const router = createRouter({
       },
     },
     {
-      path: "/criar-conta",
+      path: "/register",
       name: "register",
       component: () => import("../../features/auth/RegisterPage.vue"),
     },
     {
-      path: "/confirmar-email",
+      path: "/verify-email",
       name: "verify-email",
       component: () => import("../../features/auth/VerifyEmailPage.vue"),
     },

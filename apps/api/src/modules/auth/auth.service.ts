@@ -235,7 +235,7 @@ export class AuthService {
 
   private async sendVerification(issuance: { email: string; token: string }) {
     const link = new URL(
-      '/confirmar-email',
+      '/verify-email',
       this.config.getOrThrow<string>('WEB_URL'),
     );
     link.searchParams.set('token', issuance.token);

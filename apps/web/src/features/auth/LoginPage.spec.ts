@@ -10,29 +10,29 @@ afterEach(() => {
 it.each([
   {
     role: "DEVELOPER",
-    heading: "Área do desenvolvedor",
+    accountType: "Desenvolvedor",
     password: "original password",
     credential: "an ordinary password",
   },
   {
     role: "ADMIN",
-    heading: "Área da administração",
+    accountType: "Administrador",
     password: "original password",
     credential: "an ordinary password",
   },
   {
     role: "DEVELOPER",
-    heading: "Área do desenvolvedor",
+    accountType: "Desenvolvedor",
     password: "\u{1F511}".repeat(65),
     credential: "a password with 65 supplementary Unicode characters",
   },
-])("opens the private area of a signed-in $role with $credential", async ({ role, heading, password }) => {
+])("opens the private area of a signed-in $role with $credential", async ({ role, accountType, password }) => {
   const profile = { id: "user-1", name: "Ana", role };
   const fetchMock = vi.fn<typeof fetch>().mockImplementation(async () => {
     return new Response(JSON.stringify({ data: profile }), { status: 200 });
   });
   vi.stubGlobal("fetch", fetchMock);
-  await router.push("/entrar");
+  await router.push("/login");
   const page = mount(App, { global: { plugins: [router] } });
   try {
     expect(router.currentRoute.value.name).toBe("login");
@@ -47,8 +47,9 @@ it.each([
     await passwordInput.setValue(password);
     await page.get("form").trigger("submit");
     await vi.waitFor(() => {
-      expect(router.currentRoute.value.path).toBe("/area-privada");
-      expect(page.get("h1").text()).toBe(heading);
+      expect(router.currentRoute.value.path).toBe("/dashboard");
+      expect(page.get("h1").text()).toBe("Minha conta");
+      expect(page.get('section[aria-labelledby="account-details-heading"]').text()).toContain(accountType);
     });
     expect(page.text()).toContain("Ana");
     expect(fetchMock).toHaveBeenNthCalledWith(
@@ -96,7 +97,7 @@ it.each([
     new Response(JSON.stringify(apiError), { status: 401 }),
   );
   vi.stubGlobal("fetch", fetchMock);
-  await router.push("/entrar");
+  await router.push("/login");
   const page = mount(App, { global: { plugins: [router] } });
 
   try {
@@ -133,7 +134,7 @@ it.each(["login", "session"])("allows login retry when the %s response is lost",
     return new Response(JSON.stringify({ data: profile }), { status: 200 });
   });
   vi.stubGlobal("fetch", fetchMock);
-  await router.push("/entrar");
+  await router.push("/login");
   const page = mount(App, { global: { plugins: [router] } });
   const removeErrorHandler = router.onError(() => {});
 
@@ -155,7 +156,7 @@ it.each(["login", "session"])("allows login retry when the %s response is lost",
     await page.get("form").trigger("submit");
     await vi.waitFor(() => {
       expect(router.currentRoute.value.name).toBe("private-area");
-      expect(page.get("h1").text()).toBe("Área do desenvolvedor");
+      expect(page.get("h1").text()).toBe("Minha conta");
     });
 
     const loginRequests = fetchMock.mock.calls.filter(([input]) => String(input).endsWith("/auth/login"));
@@ -177,8 +178,8 @@ it("returns to the login page when private navigation has no session", async () 
   );
   vi.stubGlobal("fetch", fetchMock);
 
-  await router.push("/entrar");
-  await router.push("/area-privada");
+  await router.push("/login");
+  await router.push("/dashboard");
   expect(router.currentRoute.value.name).toBe("login");
   expect(fetchMock).toHaveBeenCalledExactlyOnceWith(
     expect.stringMatching(/\/auth\/session$/),
