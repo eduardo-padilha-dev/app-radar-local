@@ -11,11 +11,31 @@ import {
   type SessionProfile,
 } from "./session.service";
 import { usePrivateSession } from "./usePrivateSession";
+import accountIcon from "./assets/account-nav.svg";
+import checkoutIcon from "./assets/checkout-nav.svg";
+import logoutActionIcon from "./assets/logout-action.svg";
+import logoutNavIcon from "./assets/logout-nav.svg";
+import menuIcon from "./assets/dashboard-menu.svg";
+import radarIcon from "./assets/radar.svg";
+import "./access.css";
 
 const { profile } = defineProps<{ profile: SessionProfile }>();
 const { state, revalidateSession, logoutStatus, endSession, requireLogin } = usePrivateSession(profile);
-const { sessionList, sessionActionsDisabled, actionFailure, removalState, updateSession } =
+const { sessionList, sessionActionsDisabled, actionFailure, actionSuccess, pendingSession, removalState, updateSession } =
   useManagedSessions();
+
+const navigationOpen = ref(false);
+const visibleProfile = computed(() =>
+  state.value.status === "verified" && logoutStatus.value === "idle" ? state.value.profile : undefined,
+);
+const roleLabels: Record<SessionProfile["role"], string> = {
+  ADMIN: "Administrador",
+  DEVELOPER: "Desenvolvedor",
+};
+const accountInitials = computed(() =>
+  visibleProfile.value?.name.trim().split(/\s+/, 2)
+    .map((part) => Array.from(part)[0]).join("").toLocaleUpperCase("pt-BR"),
+);
 
 type SessionAction = "revoke" | "remove";
 
@@ -39,10 +59,11 @@ function useManagedSessions() {
   >({ status: "loading" });
 
   const listRevision = ref(0);
-  const isUpdatingSessions = ref(false);
+  const pendingSession = ref<ManagedSession>();
+  const actionSuccess = ref<{ accountId: string; action: SessionAction }>();
   const actionFailure = ref<{ action: SessionAction; result: "failed" | "unconfirmed" }>();
   const sessionActionsDisabled = computed(
-    () => isUpdatingSessions.value || actionFailure.value?.result === "unconfirmed",
+    () => Boolean(pendingSession.value) || actionFailure.value?.result === "unconfirmed",
   );
   const removalState = ref<{ accountId: string; status: "pending" | "refused" }>();
   let confirmingAccount = false;
@@ -58,6 +79,14 @@ function useManagedSessions() {
       actionFailure.value = undefined;
       if (current.status === "signed-out" || logout !== "idle") {
         removalState.value = undefined;
+      }
+      if (
+        logout !== "idle" ||
+        current.status === "signed-out" ||
+        (current.status === "failed" && current.expired) ||
+        (current.status === "verified" && actionSuccess.value?.accountId !== current.profile.id)
+      ) {
+        actionSuccess.value = undefined;
       }
       if (current.status !== "verified" || logout !== "idle") {
         if (current.status !== "checking") confirmingAccount = false;
@@ -120,23 +149,25 @@ function useManagedSessions() {
     }
 
     const { accountId } = currentList.list;
-    const refreshListForAccount = () => {
+    const refreshListForAccount = (confirmedAction?: SessionAction) => {
       if (
         state.value.status === "verified" &&
         state.value.profile.id === accountId &&
         logoutStatus.value === "idle" &&
         isPrivateArea()
       ) {
+        if (confirmedAction) actionSuccess.value = { accountId, action: confirmedAction };
         listRevision.value++;
       }
     };
-    isUpdatingSessions.value = true;
+    pendingSession.value = session;
     actionFailure.value = undefined;
+    actionSuccess.value = undefined;
     removalState.value = action === "remove" ? { accountId, status: "pending" } : undefined;
     try {
       const request = action === "revoke" ? revokeSession : removeSession;
       await request(session.id);
-      refreshListForAccount();
+      refreshListForAccount(action);
     } catch (error) {
       if (error instanceof HttpError && error.statusCode === 401) {
         await revalidateSession();
@@ -156,100 +187,214 @@ function useManagedSessions() {
       }
     } finally {
       if (removalState.value?.status === "pending") removalState.value = undefined;
-      isUpdatingSessions.value = false;
+      pendingSession.value = undefined;
     }
   }
 
-  return { sessionList: listState, sessionActionsDisabled, actionFailure, removalState, updateSession };
+  return { sessionList: listState, sessionActionsDisabled, actionFailure, actionSuccess, pendingSession, removalState, updateSession };
 }
 </script>
 
 <template>
-  <main>
-    <template v-if="state.status === 'verified'">
-      <template v-if="logoutStatus === 'idle'">
-        <h1>{{ state.profile.role === "ADMIN" ? "Área da administração" : "Área do desenvolvedor" }}</h1>
-        <p>Olá, {{ state.profile.name }}.</p>
-        <RouterLink v-if="state.profile.role === 'DEVELOPER'" :to="{ name: 'checkout' }">
-          Contratar ou renovar plano
+  <div class="dashboard">
+    <header class="dashboard-header">
+      <div class="dashboard-mobile-header">
+        <button
+          v-if="visibleProfile"
+          class="dashboard-menu-button"
+          type="button"
+          aria-label="Menu de navegação"
+          aria-controls="dashboard-navigation"
+          :aria-expanded="navigationOpen"
+          @click="navigationOpen = !navigationOpen"
+        >
+          <img :src="menuIcon" alt="" />
+        </button>
+        <span class="access-brand">
+          <span class="access-brand-symbol"><img :src="radarIcon" alt="" /></span>
+          Radar Local
+        </span>
+      </div>
+      <p class="dashboard-breadcrumb">Workspace / Conta</p>
+      <div v-if="visibleProfile" class="dashboard-account">
+        <span class="dashboard-greeting">Olá, {{ visibleProfile.name }}.</span>
+        <span class="dashboard-avatar" aria-hidden="true">{{ accountInitials }}</span>
+      </div>
+    </header>
+
+    <aside class="dashboard-sidebar" :class="{ 'dashboard-sidebar--open': navigationOpen && visibleProfile }">
+      <span class="access-brand">
+        <span class="access-brand-symbol"><img :src="radarIcon" alt="" /></span>
+        Radar Local
+      </span>
+      <nav
+        v-if="visibleProfile"
+        id="dashboard-navigation"
+        class="dashboard-navigation"
+        aria-label="Navegação do painel"
+      >
+        <RouterLink v-if="visibleProfile.role === 'DEVELOPER'" :to="{ name: 'checkout' }">
+          <img :src="checkoutIcon" alt="" />
+          Meu plano
         </RouterLink>
-        <section aria-labelledby="sessions-heading">
+        <RouterLink :to="{ name: 'private-area' }" @click="navigationOpen = false">
+          <img :src="accountIcon" alt="" />
+          Conta
+        </RouterLink>
+      </nav>
+      <div v-if="visibleProfile" class="dashboard-sidebar-account">
+        <p>{{ visibleProfile.name }}</p>
+        <p class="dashboard-muted">{{ roleLabels[visibleProfile.role] }}</p>
+        <button type="button" @click="endSession">
+          <img :src="logoutNavIcon" alt="" />
+          Sair
+        </button>
+      </div>
+    </aside>
+
+    <main class="dashboard-main">
+      <div class="dashboard-title">
+        <h1>Minha conta</h1>
+        <p v-if="visibleProfile">Consulte seus dados e gerencie suas sessões.</p>
+      </div>
+
+      <div v-if="state.status === 'verified'" class="dashboard-grid">
+        <section v-if="visibleProfile" class="dashboard-card" aria-labelledby="account-details-heading">
+          <h2 id="account-details-heading">Dados da conta</h2>
+          <dl class="dashboard-fields">
+            <div>
+              <dt>Nome</dt>
+              <dd id="account-name">{{ visibleProfile.name }}</dd>
+            </div>
+            <div>
+              <dt>Perfil</dt>
+              <dd>{{ roleLabels[visibleProfile.role] }}</dd>
+            </div>
+          </dl>
+        </section>
+
+        <div class="dashboard-account-actions">
+          <section
+            v-if="visibleProfile?.role === 'DEVELOPER'"
+            class="dashboard-card"
+            aria-labelledby="checkout-heading"
+          >
+            <h2 id="checkout-heading">Acesso</h2>
+            <RouterLink class="access-link" :to="{ name: 'checkout' }">
+              Contratar ou renovar plano
+            </RouterLink>
+          </section>
+          <section class="dashboard-card" aria-labelledby="sign-out-heading">
+            <h2 id="sign-out-heading">Sessão</h2>
+            <p v-if="logoutStatus === 'failed'" class="access-error" role="alert">
+              Não foi possível sair da conta.
+            </p>
+            <button
+              id="sign-out"
+              class="access-action access-action--secondary"
+              type="button"
+              :disabled="logoutStatus === 'pending'"
+              aria-live="polite"
+              @click="endSession"
+            >
+              <img :src="logoutActionIcon" alt="" />
+              {{ { idle: "Sair da conta", pending: "Saindo…", failed: "Tentar novamente" }[logoutStatus] }}
+            </button>
+          </section>
+        </div>
+
+        <section v-if="visibleProfile" class="dashboard-card dashboard-sessions" aria-labelledby="sessions-heading">
           <h2 id="sessions-heading">Minhas sessões</h2>
           <p
-            v-if="removalState?.status === 'refused' && removalState.accountId === state.profile.id"
+            v-if="removalState?.status === 'refused' && removalState.accountId === visibleProfile.id"
+            class="access-error"
             role="alert"
           >
             A sessão ainda está ativa e não pode ser removida.
           </p>
-          <p v-if="sessionList.status === 'loading'" role="status">Consultando suas sessões…</p>
+          <p v-if="actionSuccess?.accountId === visibleProfile.id" class="access-success" role="status">
+            {{ actionSuccess.action === "revoke" ? "Sessão revogada." : "Sessão removida." }}
+          </p>
+          <p v-if="sessionList.status === 'loading'" class="dashboard-muted" role="status">
+            Consultando suas sessões…
+          </p>
           <template v-else-if="sessionList.status === 'failed'">
-            <p role="alert">Não foi possível consultar suas sessões.</p>
-            <button type="button" @click="revalidateSession">Consultar novamente</button>
+            <p class="access-error" role="alert">Não foi possível consultar suas sessões.</p>
+            <button class="access-action access-action--secondary" type="button" @click="revalidateSession">
+              Consultar novamente
+            </button>
           </template>
-          <template v-else-if="sessionList.list.accountId === state.profile.id">
+          <template v-else-if="sessionList.list.accountId === visibleProfile.id">
             <template v-if="actionFailure?.result === 'unconfirmed'">
-              <p role="alert">
+              <p class="access-error" role="alert">
                 Não foi possível confirmar {{ actionFailure.action === "revoke" ? "a revogação" : "a remoção" }}.
                 Consulte a lista antes de tentar novamente.
               </p>
-              <button type="button" @click="revalidateSession">Consultar novamente</button>
+              <button class="access-action access-action--secondary" type="button" @click="revalidateSession">
+                Consultar novamente
+              </button>
             </template>
-            <p v-else-if="actionFailure?.action === 'revoke'" role="alert">Não foi possível revogar a sessão.</p>
-            <p v-else-if="actionFailure?.action === 'remove'" role="alert">Não foi possível remover a sessão.</p>
-            <ul v-if="sessionList.list.sessions.length">
-              <li v-for="session in sessionList.list.sessions" :key="session.id">
-                {{ statusLabels[session.status] }}
-                <strong v-if="session.isCurrent">Sessão atual</strong>
-                <span>
-                  Válida até
-                  <time :datetime="session.expiresAt">
-                    {{ expiryFormat.format(new Date(session.expiresAt)) }}
-                  </time>
-                </span>
+            <p v-else-if="actionFailure?.action === 'revoke'" class="access-error" role="alert">
+              Não foi possível revogar a sessão.
+            </p>
+            <p v-else-if="actionFailure?.action === 'remove'" class="access-error" role="alert">
+              Não foi possível remover a sessão.
+            </p>
+            <ul v-if="sessionList.list.sessions.length" class="dashboard-session-list">
+              <li v-for="session in sessionList.list.sessions" :key="session.id" class="dashboard-session">
+                <div class="dashboard-session-details">
+                  <div class="dashboard-session-labels">
+                    <span class="dashboard-session-status">{{ statusLabels[session.status] }}</span>
+                    <strong v-if="session.isCurrent">Sessão atual</strong>
+                  </div>
+                  <span class="dashboard-muted">
+                    Válida até
+                    <time :datetime="session.expiresAt">
+                      {{ expiryFormat.format(new Date(session.expiresAt)) }}
+                    </time>
+                  </span>
+                </div>
                 <button
                   v-if="session.status === 'active' && !session.isCurrent"
+                  class="access-action access-action--secondary"
                   type="button"
                   :disabled="sessionActionsDisabled"
                   @click="updateSession(session, 'revoke')"
                 >
-                  Revogar
+                  {{ pendingSession?.id === session.id ? "Revogando…" : "Revogar" }}
                 </button>
                 <button
                   v-else-if="session.status !== 'active'"
+                  class="access-action access-action--secondary"
                   type="button"
                   :disabled="sessionActionsDisabled"
                   @click="updateSession(session, 'remove')"
                 >
-                  Remover
+                  {{ pendingSession?.id === session.id ? "Removendo…" : "Remover" }}
                 </button>
               </li>
             </ul>
-            <p v-else>Nenhuma sessão encontrada.</p>
+            <p v-else class="dashboard-muted" role="status">Nenhuma sessão encontrada.</p>
           </template>
         </section>
-      </template>
-      <p v-if="logoutStatus === 'failed'" role="alert">Não foi possível sair da conta.</p>
-      <button type="button" :disabled="logoutStatus === 'pending'" @click="endSession">
-        {{ { idle: "Sair", pending: "Saindo…", failed: "Tentar novamente" }[logoutStatus] }}
-      </button>
-    </template>
-    <RouterLink v-else-if="state.status === 'signed-out'" :to="{ name: 'login' }">Entrar</RouterLink>
-    <p v-else-if="state.status === 'checking'" role="status">Verificando sua sessão…</p>
-    <template v-else>
-      <p role="alert">Não foi possível verificar sua sessão.</p>
-      <button type="button" @click="revalidateSession">Tentar novamente</button>
-    </template>
-  </main>
+      </div>
+
+      <div v-else class="dashboard-card dashboard-session-state">
+        <RouterLink v-if="state.status === 'signed-out'" class="access-action" :to="{ name: 'login' }">
+          Entrar
+        </RouterLink>
+        <p v-else-if="state.status === 'checking'" class="dashboard-muted" role="status">
+          Verificando sua sessão…
+        </p>
+        <template v-else>
+          <p class="access-error" role="alert">Não foi possível verificar sua sessão.</p>
+          <button class="access-action access-action--secondary" type="button" @click="revalidateSession">
+            Tentar novamente
+          </button>
+        </template>
+      </div>
+    </main>
+  </div>
 </template>
 
-<style scoped>
-main {
-  max-width: 68rem;
-  margin-inline: auto;
-  padding: var(--espaco-xl);
-}
-
-h1 {
-  font-size: var(--titulo-pagina);
-}
-</style>
+<style scoped src="./dashboard.css"></style>

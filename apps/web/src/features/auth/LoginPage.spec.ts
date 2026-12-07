@@ -10,23 +10,23 @@ afterEach(() => {
 it.each([
   {
     role: "DEVELOPER",
-    heading: "Área do desenvolvedor",
+    accountType: "Desenvolvedor",
     password: "original password",
     credential: "an ordinary password",
   },
   {
     role: "ADMIN",
-    heading: "Área da administração",
+    accountType: "Administrador",
     password: "original password",
     credential: "an ordinary password",
   },
   {
     role: "DEVELOPER",
-    heading: "Área do desenvolvedor",
+    accountType: "Desenvolvedor",
     password: "\u{1F511}".repeat(65),
     credential: "a password with 65 supplementary Unicode characters",
   },
-])("opens the private area of a signed-in $role with $credential", async ({ role, heading, password }) => {
+])("opens the private area of a signed-in $role with $credential", async ({ role, accountType, password }) => {
   const profile = { id: "user-1", name: "Ana", role };
   const fetchMock = vi.fn<typeof fetch>().mockImplementation(async () => {
     return new Response(JSON.stringify({ data: profile }), { status: 200 });
@@ -48,7 +48,8 @@ it.each([
     await page.get("form").trigger("submit");
     await vi.waitFor(() => {
       expect(router.currentRoute.value.path).toBe("/dashboard");
-      expect(page.get("h1").text()).toBe(heading);
+      expect(page.get("h1").text()).toBe("Minha conta");
+      expect(page.get('section[aria-labelledby="account-details-heading"]').text()).toContain(accountType);
     });
     expect(page.text()).toContain("Ana");
     expect(fetchMock).toHaveBeenNthCalledWith(
@@ -155,7 +156,7 @@ it.each(["login", "session"])("allows login retry when the %s response is lost",
     await page.get("form").trigger("submit");
     await vi.waitFor(() => {
       expect(router.currentRoute.value.name).toBe("private-area");
-      expect(page.get("h1").text()).toBe("Área do desenvolvedor");
+      expect(page.get("h1").text()).toBe("Minha conta");
     });
 
     const loginRequests = fetchMock.mock.calls.filter(([input]) => String(input).endsWith("/auth/login"));

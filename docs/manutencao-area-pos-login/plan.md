@@ -11,7 +11,7 @@
   - Cobre CA3.
   - Teste primeiro: exigir URLs canônicas, redirecionamentos com parâmetros e fragmentos, retomada do checkout e novo link de confirmação.
   - Arquivos previstos: roteador, serviço de autenticação que gera o link de confirmação e testes associados.
-- [ ] **Tarefa 2 — Refinar a tela pós-login**
+- [x] **Tarefa 2 — Refinar a tela pós-login**
   - Cobre CA1 e CA2.
   - Teste primeiro: verificar estrutura, ações por perfil e feedback em carregamento, lista vazia, erro e expiração.
   - Arquivos previstos: painel, estilos e testes associados. Conferir no navegador em desktop e celular.
