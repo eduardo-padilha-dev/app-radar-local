@@ -1,4 +1,5 @@
 import {
+  ConflictException,
   Inject,
   Injectable,
   NotFoundException,
@@ -9,6 +10,7 @@ import { isUUID } from 'class-validator';
 import { randomUUID } from 'node:crypto';
 import { PrismaService } from '../../database/prisma.service.js';
 import type { LoginDto } from './dto/login.dto.js';
+import type { ManagedSessionList } from './dto/managed-session.dto.js';
 import type { SessionProfile } from './dto/session-profile.dto.js';
 import { PasswordHasher } from './password-hasher.js';
 
@@ -82,7 +84,9 @@ export class AuthSessionService {
     );
   }
 
-  async authenticate(token: string): Promise<SessionProfile> {
+  async authenticate(
+    token: string,
+  ): Promise<{ profile: SessionProfile; sessionId: string }> {
     const claims = await this.verifySessionClaims(token);
     if (!claims) throw new UnauthorizedException();
 
@@ -95,11 +99,33 @@ export class AuthSessionService {
         expiresAt: { gt: new Date() },
         user: { isActive: true },
       },
-      select: { user: { select: profileFields } },
+      select: { id: true, user: { select: profileFields } },
     });
     if (!session) throw new UnauthorizedException();
 
-    return session.user;
+    return { profile: session.user, sessionId: session.id };
+  }
+
+  async listOwnedSessions(
+    accountId: string,
+    currentSessionId: string,
+  ): Promise<ManagedSessionList> {
+    const sessions = await this.prisma.authSession.findMany({
+      where: { userId: accountId },
+      select: { id: true, expiresAt: true, revokedAt: true },
+      orderBy: [{ expiresAt: 'desc' }, { id: 'asc' }],
+    });
+    const now = new Date();
+
+    return {
+      accountId,
+      sessions: sessions.map(({ id, expiresAt, revokedAt }) => ({
+        id,
+        expiresAt,
+        status: revokedAt ? 'revoked' : expiresAt <= now ? 'expired' : 'active',
+        isCurrent: id === currentSessionId,
+      })),
+    };
   }
 
   async getOwnedSession(id: string, userId: string) {
@@ -115,6 +141,52 @@ export class AuthSessionService {
     if (!session) throw new NotFoundException();
 
     return session;
+  }
+
+  async revokeOwnedSession(
+    id: string,
+    userId: string,
+    currentSessionId: string,
+  ): Promise<void> {
+    const revokedAt = new Date();
+    const { count } = await this.prisma.authSession.updateMany({
+      where: {
+        id: { equals: id, not: currentSessionId },
+        userId,
+        revokedAt: null,
+        expiresAt: { gt: revokedAt },
+      },
+      data: { revokedAt },
+    });
+    if (count > 0) return;
+
+    const session = await this.prisma.authSession.findFirst({
+      where: { id, userId },
+      select: { id: true, revokedAt: true },
+    });
+    if (!session) throw new NotFoundException();
+    if (session.id === currentSessionId || !session.revokedAt) {
+      throw new ConflictException();
+    }
+  }
+
+  async removeOwnedSession(id: string, userId: string): Promise<void> {
+    const now = new Date();
+    const { count } = await this.prisma.authSession.deleteMany({
+      where: {
+        id,
+        userId,
+        OR: [{ revokedAt: { not: null } }, { expiresAt: { lte: now } }],
+      },
+    });
+    if (count > 0) return;
+
+    const session = await this.prisma.authSession.findFirst({
+      where: { id, userId },
+      select: { id: true },
+    });
+    if (!session) throw new NotFoundException();
+    throw new ConflictException();
   }
 
   async logout(token: string | undefined): Promise<void> {

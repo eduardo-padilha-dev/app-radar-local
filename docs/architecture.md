@@ -46,12 +46,14 @@ criados no setup. Nenhuma dependência direta entra sem declaração aqui.
 | Lint web | ESLint 10.x | Verificar TypeScript e Vue |
 | Banco em nuvem | Neon, São Paulo | Provedor permitido pela ficha |
 | Estabelecimentos | Geoapify Places API v2 e Place Details API v2 | Busca e armazenamento do histórico com atribuição |
-| Pagamento | Mercado Pago Checkout Pro | Compra avulsa e confirmação por webhook em ambiente de testes |
+| Pagamento | Mercado Pago Checkout Transparente, API de Pagamentos | Compra avulsa por cartão com Card Payment Brick e confirmação por webhook em sandbox |
 | E-mail | Resend API | Confirmação pelo backend; domínio verificado para usuários reais |
 
 Os provedores externos serão acessados por adaptadores no backend com `fetch`
-nativo, sem SDK obrigatório. O contrato REST do Checkout Pro será conferido na
-spec de US08, sem misturar as opções Orders e Preferences do provedor.
+nativo, sem SDK obrigatório. Na US08, o frontend usa o Card Payment Brick do
+Mercado Pago e envia o token do cartão. O backend consulta e cria pagamentos
+pela API de Pagamentos. A spec registra o contrato com o gateway e a validação
+do webhook.
 
 ### Dependências auxiliares previstas
 
@@ -146,9 +148,10 @@ Fontes: [NestJS 12](https://docs.nestjs.com/migration-guide),
   preço definidos no servidor. Verificar assinatura do webhook e consultar o
   pagamento autenticado no provedor; conferir pedido, valor, moeda e recebedor.
   Transação e controle atômico por pedido impedem dupla concessão, inclusive em
-  concorrência e múltiplas tentativas. Retorno do checkout não confirma pagamento.
-  Usar contas/cartões de teste na demonstração. Não guardar dados de cartão nem
-  implementar renovação automática.
+  concorrência e múltiplas tentativas. A resposta autenticada da cobrança ou a
+  consulta ao gateway após webhook assinado fundamenta a mudança de status.
+  Usar cartão de teste. Os dados do cartão são tratados pelo formulário do
+  gateway. A renovação é manual.
 - **E-mail:** adaptador em `integrations/resend`; confirmação de uso único
   associada ao endereço confirmado. Remetente com domínio verificado em produção.
   Testes simulam os provedores, sem mensagens, consultas ou cobranças reais.
@@ -164,8 +167,8 @@ Referências: [validação](https://docs.nestjs.com/techniques/validation),
 [filters](https://docs.nestjs.com/exception-filters),
 [Geoapify: armazenamento](https://www.geoapify.com/places-api/),
 [Geoapify: termos](https://www.geoapify.com/terms-and-conditions/),
-[Checkout Pro](https://www.mercadopago.com.br/developers/pt/docs/checkout-pro-orders/overview),
-[notificações](https://www.mercadopago.com.br/developers/pt/docs/checkout-pro-orders/notifications),
+[Card Payment Brick](https://www.mercadopago.com.br/developers/pt/docs/checkout-bricks/card-payment-brick/introduction),
+[envio do pagamento](https://www.mercadopago.com.br/developers/pt/docs/checkout-bricks/card-payment-brick/payment-submission),
 [Resend](https://resend.com/docs/send-with-nodejs).
 
 ### 🌐 2.2. O contrato da API
@@ -297,7 +300,7 @@ explícita na cobrança. Campos opcionais anuláveis. Enumerações detalhadas n
 | Histórico de resultados | `SearchResult` / `search_results` | `id`, `userId`, `establishmentId`, `firstSeenAt`, `lastSeenAt`, `isDismissed` |
 | Acompanhamento | `FollowUp` / `follow_ups` | `id`, `searchResultId`, `status`, `projectAmount` |
 | Pedido | `Order` / `orders` | `id`, `userId`, `amount`, `currency`, `status`, `createdAt`, `accessGrantedAt` |
-| Pagamento | `Payment` / `payments` | `id`, `orderId`, `provider`, `providerPaymentId`, `amount`, `currency`, `status`, `confirmedAt` |
+| Pagamento | `Payment` / `payments` | `id`, `orderId`, `submissionId`, `provider`, `providerPaymentId`, `amount`, `currency`, `status`, `createdAt`, `confirmedAt`, `dispatchExpiresAt` |
 
 `sourceUpdatedAt` é a data de atualização da cópia local, sem prometer verificação
 real do negócio. Dados públicos de estabelecimento podem ser compartilhados;
@@ -391,12 +394,15 @@ erDiagram
     payments {
         uuid id PK
         uuid orderId FK
+        uuid submissionId
         string provider
         string providerPaymentId
         decimal amount
         string currency
         string status
+        datetime createdAt
         datetime confirmedAt
+        datetime dispatchExpiresAt
     }
 ```
 
@@ -415,6 +421,70 @@ quando existir ID externo. Um acompanhamento por resultado no histórico; o
 proprietário vem desse vínculo, sem duplicá-lo. Cada pedido aceita várias
 cobranças/tentativas, mas concede acesso uma vez. Usar `accessGrantedAt` com
 transação e atualização condicional; unicidade do pagamento sozinha não basta.
+
+#### Estados do pedido e da tentativa na US08
+
+```mermaid
+stateDiagram-v2
+    [*] --> OPEN
+    OPEN --> OPEN: tentativa pendente ou recusada
+    OPEN --> PAID: aprovação autenticada e correlacionada
+    PAID --> [*]
+```
+
+A tentativa nasce `PENDING`. O gateway pode informar `REJECTED` ou
+`APPROVED`. Uma recusa confirmada permite abrir outra tentativa no mesmo
+pedido. Uma aprovação autenticada pode resolver uma tentativa anteriormente
+registrada como recusada. Um aviso pendente preserva o estado já registrado.
+Uma tentativa `APPROVED` permanece aprovada, e um pedido `PAID` permanece pago
+mesmo com resultados antigos, repetidos ou de outra tentativa do pedido.
+
+A abertura retoma o pedido `OPEN` da conta, protegido por índice único parcial.
+O cabeçalho `Idempotency-Key` identifica o envio por pedido em `submissionId`,
+e o ID local da tentativa é usado como `X-Idempotency-Key` no Mercado Pago.
+`dispatchExpiresAt` reserva o envio durante a chamada externa e permite
+retomá-lo após falha de comunicação, sem abrir outra tentativa enquanto houver
+um resultado pendente. O token do cartão e o documento ficam fora do banco.
+
+Na consulta de um pedido aberto com uma tentativa pendente, `pendingSubmission`
+informa o identificador do envio e seu estado. `LOCAL` indica que a tentativa
+pode ser retomada, `DISPATCHING` indica que a reserva de envio está em vigor e
+`AT_GATEWAY` indica que o pagamento já tem um identificador no provedor. Uma
+tentativa antiga pode ter o identificador de envio nulo.
+
+Na retomada, o checkout consulta um pedido aberto diretamente pelo ID salvo.
+Se o ID estiver ausente, não for encontrado ou apontar para um pedido pago,
+`GET /checkout/orders/latest` recupera o pedido mais recente da conta
+autenticada, inclusive se estiver pago.
+A consulta usa o mesmo formato do pedido consultado por ID e retorna
+`{"data": null}` para uma conta sem pedidos. Ao voltar após o login, o checkout
+usa essa consulta para exibir o resultado e a validade mesmo quando o
+armazenamento local falhou. Se a consulta mais recente falhar temporariamente,
+a tela preserva uma confirmação de pagamento já recebida para a mesma conta e
+oferece repetir a consulta. Abrir outra renovação após um pedido pago exige uma
+ação na tela.
+
+O checkout guarda a chave por aba antes de fazer o primeiro envio. Ao recarregar,
+uma tentativa `LOCAL` pode ser reenviada com a chave devolvida pela API, mesmo
+quando o navegador não consegue gravá-la. O formulário gera um novo token se
+precisar ser preenchido outra vez. O token e o documento não são persistidos no
+navegador. O parâmetro opcional `resumeAfter` leva o ID da última tentativa
+conhecida ou `none` se a consulta anterior não encontrou tentativa. Ao criar uma
+tentativa, o serviço compara essa informação com a tentativa mais recente sob
+bloqueio e responde `409` se o pedido tiver avançado. Uma chave que já identifica
+uma tentativa é tratada como reenvio.
+
+A tela usa o resultado confirmado na resposta da cobrança mesmo quando a
+consulta seguinte falha. A validade atualizada é exibida após a consulta do
+pedido.
+
+A resposta autenticada da cobrança ou a consulta autenticada após validar a
+assinatura do webhook fornece a aprovação. Pedido, tentativa, valor, moeda e
+recebedor são conferidos antes de confirmar. A transação bloqueia a conta e o
+pedido nessa ordem. Na primeira aprovação válida, grava o pagamento, marca o
+pedido como pago e atualiza a validade em 30 dias a partir da maior data entre
+a validade anterior e o instante da confirmação. O campo `accessGrantedAt`
+impede outra concessão para o mesmo pedido.
 
 ### 🌍 5.3. O banco por ambiente
 
@@ -442,14 +512,16 @@ comprovar cobertura completa ou atualização. PRD ajustado com aprovação do a
 link de navegação ao Google Maps não o torna fonte dos dados.
 
 Variáveis previstas, sem valores: `DATABASE_URL`, `DIRECT_URL`,
-`JWT_SECRET`, `GEOAPIFY_API_KEY`, `MERCADO_PAGO_ACCESS_TOKEN`,
-`MERCADO_PAGO_WEBHOOK_SECRET`, `RESEND_API_KEY`, `EMAIL_FROM`, `WEB_URL`,
-`CORS_ORIGIN` e `VITE_API_URL`. Só a última é configuração pública do web.
+`JWT_SECRET`, `GEOAPIFY_API_KEY`, `PAGAMENTO_ACCESS_TOKEN`,
+`PAGAMENTO_PUBLIC_KEY`, `PAGAMENTO_WEBHOOK_SECRET`, `RESEND_API_KEY`,
+`EMAIL_FROM`, `WEB_URL`, `CORS_ORIGIN` e `VITE_API_URL`. A API fornece a
+chave pública do pagamento ao frontend. O Access Token e o segredo do webhook
+ficam no backend.
 
 | Decisão adiada | Quando resolver |
 | :--- | :--- |
-| Preço, cotas, unidade de consumo e efeitos de filtros/falhas | PRD §9, antes de busca/contratação; dimensionar Places e Place Details |
-| Prazo de expiração do pedido e suporte para confirmação ausente | Spec US08; sair da página não cancela pedido |
+| Preço comercial, cotas, unidade de consumo e efeitos de filtros/falhas | PRD §9, antes da oferta comercial e nas histórias que aplicam as cotas. A US08 usa R$ 9,90 em sandbox. |
+| Suporte operacional para confirmação ausente | Antes da oferta comercial. Na US08 o pedido em análise pode ser consultado e não expira automaticamente. |
 | Redefinição administrativa de senha | PRD §9, antes da gestão de usuários |
 | Domínio remetente e DNS no Resend | Antes do envio para usuários reais; domínio de teste tem destinatários restritos |
 | Hospedagem da API e web | Deploy; avaliar proximidade do banco Neon |
@@ -465,7 +537,10 @@ integral. Qualquer mudança de stack ou entidades exige atualização explícita
 | Confirmação e reenvio de e-mail | `AuthModule` (`apps/api/src/modules/auth/`) | Rotas públicas | `PrismaService` (`User`, `EmailVerification`), adaptador Resend | US02 |
 | Entrada e saída | `AuthModule` (`apps/api/src/modules/auth/`) | `@PublicRoute()`, com validação de origem | `PrismaService` (`User`, `AuthSession`) | US03 |
 | Consulta da sessão atual e de sessão própria | `AuthModule` (`apps/api/src/modules/auth/`) | `AuthSessionGuard` global. A consulta por ID exige propriedade no serviço | `PrismaService` (`User`, `AuthSession`) | US03 |
+| Gestão das próprias sessões | `AuthModule` (`apps/api/src/modules/auth/`) | `AuthSessionGuard` global. O serviço filtra pela conta autenticada e as mutações validam a origem web | `PrismaService` (`AuthSession`) | US11 |
 | Verificação de acesso administrativo | `AuthModule` (`apps/api/src/modules/auth/`) | `AuthSessionGuard` global com `@RequireRole(Role.ADMIN)` | `PrismaService` (`User`, `AuthSession`) | US03 |
+| Checkout e situação do pedido | `PaymentsModule` (`apps/api/src/modules/payments/`) | Sessão de desenvolvedor e propriedade do pedido. Mutações validam a origem web. | `PrismaService` (`Order`, `Payment`, `User`), adaptador Mercado Pago | US08 |
+| Confirmação por webhook | `PaymentsModule` (`apps/api/src/modules/payments/`) | `@PublicRoute()` com validação da assinatura antes da consulta ao gateway | `PrismaService` (`Order`, `Payment`, `User`), adaptador Mercado Pago | US08 |
 
 A confirmação grava `User.emailVerifiedAt` e `EmailVerification.usedAt` na
 mesma transação. Confirmação e reenvio usam a mesma trava por conta. O reenvio
@@ -494,6 +569,14 @@ autenticada. Devolve apenas `id` e `expiresAt` de uma sessão ativa da própria
 conta. UUID malformado retorna HTTP 400. Sessões inexistentes, expiradas,
 revogadas ou de outra conta retornam o mesmo HTTP 404 para os dois papéis.
 
+Na US11, o guard fornece ao controller o ID da sessão autenticada. A listagem
+inclui o ID da conta, a validade, o estado de cada sessão e a indicação da
+sessão atual. A API usa a conta autenticada para delimitar as consultas e as
+alterações. Revogar outra sessão ativa e remover uma sessão encerrada são
+operações sobre os registros de `AuthSession` existentes. A revogação repetida
+preserva a data original e a remoção repetida recebe o mesmo 404 de uma sessão
+inexistente.
+
 `GET /admin/access` exige sessão válida e papel atual `ADMIN`. A API retorna
 HTTP 204 sem corpo para administrador, HTTP 403 para desenvolvedor com
 sessão válida e HTTP 401 quando a sessão é ausente ou inválida. Os três
@@ -504,6 +587,12 @@ No Vue, `/entrar` abre a sessão e o roteador consulta a API antes de mostrar
 encaminha ao login ao receber `401`. Quando a saída fica sem confirmação,
 a tela oculta o perfil e permite repetir o logout. A US09 integrará a
 operação interna de desativação à gestão administrativa.
+
+A gestão só exibe a lista quando a conta da resposta corresponde ao perfil
+confirmado. Se a resposta de uma revogação ou remoção se perder, o usuário pode
+consultar a lista novamente. Quando uma dessas ações recebe HTTP 401, a página
+revalida a sessão atual e encaminha ao login se essa verificação confirmar que
+ela é inválida. Isso preserva um novo login válido feito em outra aba.
 
 ## 📅 7. Histórico
 

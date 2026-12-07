@@ -25,3 +25,21 @@ export function validateEnvironment(environment: Record<string, unknown>) {
     throw new Error('DATABASE_URL must be a PostgreSQL URL');
   return environment;
 }
+
+// Checkout is optional at startup and only accepts the TEST- pair for this integration.
+export function readSandboxPaymentCredentials(
+  accessToken: unknown,
+  publicKey: unknown,
+) {
+  if (
+    !isSandboxPaymentCredential(accessToken) ||
+    !isSandboxPaymentCredential(publicKey)
+  ) {
+    return undefined;
+  }
+  return { accessToken, publicKey };
+}
+
+function isSandboxPaymentCredential(value: unknown): value is string {
+  return typeof value === 'string' && /^TEST-[A-Za-z0-9_-]+$/.test(value);
+}

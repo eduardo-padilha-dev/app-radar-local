@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   ForbiddenException,
   Get,
   Header,
@@ -9,6 +10,7 @@ import {
   Inject,
   Param,
   ParseUUIDPipe,
+  Patch,
   Post,
   Req,
   Res,
@@ -45,6 +47,7 @@ import {
 } from './auth-session.guard.js';
 import { AuthSessionService } from './auth-session.service.js';
 import { LoginDto } from './dto/login.dto.js';
+import { ManagedSessionList } from './dto/managed-session.dto.js';
 import { SessionProfile } from './dto/session-profile.dto.js';
 import { ApiExceptionFilter } from '../../common/api-exception.filter.js';
 import {
@@ -147,6 +150,27 @@ export class AuthController {
     return req.authenticatedUser;
   }
 
+  @Get('sessions')
+  @ApiOperation({ summary: 'Lista as sessões da própria conta' })
+  @ApiCookieAuth()
+  @ApiExtraModels(ManagedSessionList)
+  @ApiOkResponse({
+    schema: {
+      type: 'object',
+      required: ['data'],
+      properties: {
+        data: { $ref: getSchemaPath(ManagedSessionList) },
+      },
+    },
+  })
+  @ApiUnauthorizedResponse({ description: 'Sessão ausente ou inválida.' })
+  listSessions(@Req() req: AuthenticatedRequest): Promise<ManagedSessionList> {
+    return this.sessions.listOwnedSessions(
+      req.authenticatedUser.id,
+      req.authenticatedSessionId,
+    );
+  }
+
   @Get('sessions/:id')
   @ApiOperation({ summary: 'Consulta uma sessão da própria conta' })
   @ApiCookieAuth()
@@ -175,6 +199,48 @@ export class AuthController {
     @Req() req: AuthenticatedRequest,
   ) {
     return this.sessions.getOwnedSession(id, req.authenticatedUser.id);
+  }
+
+  @Patch('sessions/:id/revoke')
+  @ApiOperation({ summary: 'Revoga outra sessão da própria conta' })
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @ApiCookieAuth()
+  @ApiParam({ name: 'id', schema: { type: 'string', format: 'uuid' } })
+  @ApiNoContentResponse({ description: 'Sessão revogada.' })
+  @ApiBadRequestResponse({ description: 'UUID de sessão inválido.' })
+  @ApiUnauthorizedResponse({ description: 'Sessão ausente ou inválida.' })
+  @ApiForbiddenResponse({ description: 'Origem não autorizada.' })
+  @ApiNotFoundResponse({ description: 'Sessão não encontrada.' })
+  @ApiConflictResponse({ description: 'Sessão atual ou vencida.' })
+  revokeSession(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Req() req: AuthenticatedRequest,
+  ): Promise<void> {
+    this.requireSessionOrigin(req);
+    return this.sessions.revokeOwnedSession(
+      id,
+      req.authenticatedUser.id,
+      req.authenticatedSessionId,
+    );
+  }
+
+  @Delete('sessions/:id')
+  @ApiOperation({ summary: 'Remove uma sessão encerrada da própria conta' })
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @ApiCookieAuth()
+  @ApiParam({ name: 'id', schema: { type: 'string', format: 'uuid' } })
+  @ApiNoContentResponse({ description: 'Sessão removida.' })
+  @ApiBadRequestResponse({ description: 'UUID de sessão inválido.' })
+  @ApiUnauthorizedResponse({ description: 'Sessão ausente ou inválida.' })
+  @ApiForbiddenResponse({ description: 'Origem não autorizada.' })
+  @ApiNotFoundResponse({ description: 'Sessão não encontrada.' })
+  @ApiConflictResponse({ description: 'Sessão ativa.' })
+  removeSession(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Req() req: AuthenticatedRequest,
+  ): Promise<void> {
+    this.requireSessionOrigin(req);
+    return this.sessions.removeOwnedSession(id, req.authenticatedUser.id);
   }
 
   @Post('register')

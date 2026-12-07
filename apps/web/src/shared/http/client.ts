@@ -15,18 +15,34 @@ export class HttpTransportError extends Error {
 }
 
 type HttpOptions = Pick<RequestInit, "credentials">;
+type JsonPostOptions = HttpOptions & Pick<RequestInit, "headers">;
 
-export function post<T>(path: string, body: unknown, options?: HttpOptions): Promise<T> {
+export function post<T>(path: string, body: unknown, options?: JsonPostOptions): Promise<T> {
+  const { headers, ...requestOptions } = options ?? {};
+  const extraHeaders = headers ? new Headers(headers) : undefined;
+  extraHeaders?.set("Content-Type", "application/json");
   return request<T>(path, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: extraHeaders ?? { "Content-Type": "application/json" },
     body: JSON.stringify(body),
-    ...options,
+    ...requestOptions,
   });
 }
 
-export async function postWithoutContent(path: string, options?: HttpOptions): Promise<void> {
-  const response = await requestResponse(path, { method: "POST", ...options });
+export function postWithoutContent(path: string, options?: HttpOptions): Promise<void> {
+  return requestWithoutContent(path, { method: "POST", ...options });
+}
+
+export function patchWithoutContent(path: string, options?: HttpOptions): Promise<void> {
+  return requestWithoutContent(path, { method: "PATCH", ...options });
+}
+
+export function deleteWithoutContent(path: string, options?: HttpOptions): Promise<void> {
+  return requestWithoutContent(path, { method: "DELETE", ...options });
+}
+
+async function requestWithoutContent(path: string, init: RequestInit): Promise<void> {
+  const response = await requestResponse(path, init);
   if (response.status !== 204) throw new HttpError(response.status);
 }
 

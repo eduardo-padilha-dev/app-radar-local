@@ -19,6 +19,12 @@ export function usePrivateSession(initialProfile: SessionProfile) {
     return isMounted && router.currentRoute.value.name === "private-area";
   }
 
+  async function requireLogin() {
+    if (!isPrivateAreaActive() || state.value.status === "signed-out") return;
+    state.value = { status: "signed-out" };
+    await router.replace({ name: "login" }).catch(() => undefined);
+  }
+
   async function revalidateSession() {
     if (
       state.value.status === "checking" ||
@@ -31,14 +37,18 @@ export function usePrivateSession(initialProfile: SessionProfile) {
 
     try {
       const profile = await getSession();
-      if (isPrivateAreaActive()) state.value = { status: "verified", profile };
+      if (isPrivateAreaActive() && state.value.status === "checking") {
+        state.value = { status: "verified", profile };
+      }
     } catch (error) {
-      if (!isPrivateAreaActive()) return;
+      if (!isPrivateAreaActive() || state.value.status !== "checking") return;
       if (error instanceof HttpError && error.statusCode === 401) {
         // The private area must offer a retry if navigation leaves it active.
         await router.replace({ name: "login" }).catch(() => undefined);
       }
-      if (isPrivateAreaActive()) state.value = { status: "failed" };
+      if (isPrivateAreaActive() && state.value.status === "checking") {
+        state.value = { status: "failed" };
+      }
     }
   }
 
@@ -70,5 +80,5 @@ export function usePrivateSession(initialProfile: SessionProfile) {
     window.removeEventListener("focus", revalidateSession);
   });
 
-  return { state, revalidateSession, logoutStatus, endSession };
+  return { state, revalidateSession, logoutStatus, endSession, requireLogin };
 }

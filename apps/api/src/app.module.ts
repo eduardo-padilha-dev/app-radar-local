@@ -7,6 +7,7 @@ import { AppController } from './app.controller.js';
 import { AppService } from './app.service.js';
 import { AuthSessionGuard } from './modules/auth/auth-session.guard.js';
 import { AuthModule } from './modules/auth/auth.module.js';
+import { PaymentsModule } from './modules/payments/payments.module.js';
 import { ResendModule } from './integrations/resend/resend.module.js';
 import { validateEnvironment } from './config/environment.js';
 
@@ -14,6 +15,7 @@ import { validateEnvironment } from './config/environment.js';
   imports: [
     ConfigModule.forRoot({ isGlobal: true, validate: validateEnvironment }),
     AuthModule,
+    PaymentsModule,
     ResendModule,
   ],
   controllers: [AppController],

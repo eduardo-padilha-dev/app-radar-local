@@ -19,3 +19,16 @@ it("posts JSON to the configured API without credentials and unwraps the data en
     body: '{"name":"Ana"}',
   });
 });
+
+it("preserves the JSON content type when adding an idempotency header to a POST", async () => {
+  const network = vi.fn<typeof fetch>().mockResolvedValue(new Response('{"data":{}}'));
+  vi.stubGlobal("fetch", network);
+
+  const options = { credentials: "include" as const, headers: { "Idempotency-Key": "test-key" } };
+  await post("/checkout/orders/order/payments", { token: "test-token" }, options);
+
+  const request = network.mock.calls[0]?.[1];
+  expect(request?.credentials).toBe("include");
+  expect(new Headers(request?.headers).get("Content-Type")).toBe("application/json");
+  expect(new Headers(request?.headers).get("Idempotency-Key")).toBe("test-key");
+});

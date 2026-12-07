@@ -16,22 +16,22 @@
 
 | Critério | Como aparece nesta jornada |
 | --- | --- |
-| Sai do site e volta | O desenvolvedor segue para o pagamento e depois retorna ao Radar Local. |
+| Sai do site e volta | O desenvolvedor pode sair da tela de pagamento e voltar para consultar o mesmo pedido. |
 | Depende do tempo | A confirmação pode chegar depois do retorno ou enquanto o usuário está ausente. |
 | Depende de outra pessoa agir | Depende da atuação do serviço de cobrança para confirmar o resultado do pagamento. |
 | Pode ser abandonada no meio | O desenvolvedor pode fechar a aba ou perder a conexão antes de voltar. |
 
 **Ponto de partida:** desenvolvedor conectado que escolhe contratar ou renovar
-seu plano. Preço e limites continuam pendentes no PRD; esta jornada não os define.
+seu plano. A compra de teste por cartão custa R$ 9,90. O preço comercial e os limites seguem no PRD.
 
 ```mermaid
 flowchart TD
     A(["Desenvolvedor conectado"]) --> B["«pessoa» escolhe contratar ou renovar o plano"]
     B --> C["Pedido registrado; pagamento aguardando confirmação"]
-    C --> D["«pessoa» segue para o pagamento fora do Radar Local"]
+    C --> D["«pessoa» paga no formulário do Mercado Pago dentro do Radar Local"]
 
     D --> E{"A pessoa volta ao Radar Local?"}
-    E -->|"Sim"| F{"A sessão continua válida?"}
+    E -->|"Permanece ou volta"| F{"A sessão continua válida?"}
     E -->|"Fecha a aba ou perde a conexão"| X1[["Pessoa ausente: pedido preservado e processamento continua"]]
     X1 -->|"Quando voltar"| F
     F -->|"Não"| G["«pessoa» entra novamente na conta"]
@@ -40,16 +40,16 @@ flowchart TD
 
     H -->|"Pagamento confirmado"| I(["«pessoa» vê pagamento confirmado e validade do plano"])
     H -->|"Confirmação pendente"| J["«pessoa» vê 'Processando pagamento'"]
-    H -->|"Recusa, cancelamento ou expiração confirmados"| K(["«pessoa» vê a situação; este pedido não concede acesso"])
+    H -->|"Pagamento recusado"| K(["«pessoa» vê a recusa e pode tentar pagar o mesmo pedido novamente"])
     J --> L["«pessoa» acompanha a situação do pedido"]
     L -->|"Consulta novamente"| H
     J -->|"Confirmação não chega"| X2[["Pagamento ainda não confirmado; sem liberação por este pedido"]]
-    X2 --> M["«pessoa» é orientada a procurar suporte antes de pagar novamente"]
+    X2 --> L
 
     D -.-> N["Serviço de cobrança processa o pagamento mesmo com a pessoa ausente"]
     N --> O{"Confirmação recebida pelo Radar Local"}
     O -->|"Pagamento confirmado de forma válida"| P["Pedido pago; concede 30 dias conforme a regra de renovação do PRD, uma única vez"]
-    O -->|"Recusa, cancelamento ou expiração confirmados"| Q["Atualiza situação; este pedido não concede acesso"]
+    O -->|"Pagamento recusado"| Q["Registra a recusa; a tentativa não concede acesso"]
     O -->|"Ainda sem confirmação"| R["Preserva pedido aguardando; sem liberação por este pedido"]
     P -.-> H
     Q -.-> H
@@ -83,11 +83,10 @@ ele na entrevista.
   pagar novamente.
 - **Sessão expira:** exigir novo login para consultar o pedido; o processamento
   e a concessão dos dias após a confirmação continuam independentes da sessão.
-- **Retorno indica sucesso antes da confirmação:** mostrar “Processando
-  pagamento” e aguardar a confirmação do serviço de cobrança para conceder os dias.
-- **Confirmação não chega:** mostrar “Pagamento ainda não confirmado”, sem
-  conceder acesso por esse pedido, e orientar a procurar suporte antes de pagar
-  novamente. Não foi definido um prazo automático para concluir que ela não chegou.
+- **Pagamento em análise:** mostrar “Processando pagamento” e permitir consultar
+  o pedido. Aguardar a decisão do serviço de cobrança, sem expiração local
+  automática e sem abrir outra tentativa enquanto a atual estiver em análise.
+- **Pagamento recusado:** exibir a recusa e permitir nova tentativa no mesmo pedido.
 - **Renovação:** aplicar as regras do PRD: somar 30 dias à validade ainda ativa ou
   começar na confirmação se o plano estiver vencido; uma confirmação repetida
   não concede dias novamente.
@@ -96,6 +95,5 @@ ele na entrevista.
 
 | # | Dúvida | Onde ela precisa ser resolvida |
 | --- | --- | --- |
-| 1 | Preço e limites do plano permanecem pendentes, sem impedir o desenho da jornada. | PRD §9, antes de promover US08 a Ready. |
-| 2 | Qual prazo ou condição permitirá considerar um pedido expirado, e como tratar a ausência prolongada de confirmação? Não há cancelamento automático por fechar a aba. | Decisão do aluno ao detalhar US08 e os estados na arquitetura, considerando o serviço de cobrança escolhido. |
-| 3 | Qual será o canal de suporte e como o administrador verificará um pagamento não confirmado antes de orientar nova tentativa? | Decisão do aluno antes da implementação da jornada. |
+| 1 | Preço comercial e regras de consumo do plano pago. | PRD §9, antes da oferta comercial e nas histórias que aplicam as cotas. |
+| 2 | Qual será o canal de suporte e como o administrador verificará um pagamento sem confirmação? | Antes da operação comercial. A US08 permite acompanhar o pedido em análise. |
