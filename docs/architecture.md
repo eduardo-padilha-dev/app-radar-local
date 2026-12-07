@@ -492,7 +492,7 @@ impede outra concessão para o mesmo pedido.
 | :--- | :--- | :--- |
 | Local | PostgreSQL 16.x em Docker; banco de testes separado | `DATABASE_URL` e `DIRECT_URL` no `.env` apontam para o mesmo banco local. Os testes usam `TEST_DATABASE_URL` para a API e para as migrations da suíte. |
 | CI | PostgreSQL 16.x em container no GitHub Actions | `DATABASE_URL`, `DIRECT_URL` e `TEST_DATABASE_URL` apontam para o banco efêmero criado pelo workflow. |
-| Produção (publicação pendente) | PostgreSQL 16.x no Neon, São Paulo | `DATABASE_URL` com pooler para a aplicação e `DIRECT_URL` direta para o Prisma CLI, ambas nas variáveis secretas da hospedagem. |
+| Produção | Banco `appdb` em PostgreSQL 16 no Neon, AWS São Paulo (`aws-sa-east-1`) | A API no Render (Virgínia) usa `DATABASE_URL` com pooler. O Prisma CLI usa `DIRECT_URL` para migrations. As duas credenciais ficam nas variáveis de ambiente da API no Render. |
 
 O build da API aplica as migrations versionadas com `prisma migrate deploy`.
 

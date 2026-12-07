@@ -43,7 +43,11 @@ As migrations criam o schema do projeto em um banco vazio.
 
 ## Em produção
 
-Publicação em preparação para a Atividade 15.
+- [Frontend](https://radar-local-web-dmi8.onrender.com/)
+- [API](https://radar-local-api-dmi8.onrender.com/)
+- [Swagger](https://radar-local-api-dmi8.onrender.com/docs)
+
+### Configuração do deploy
 
 No Neon, crie um projeto com PostgreSQL 16 em AWS São Paulo. No Render, use
 a raiz do monorepo e Node.js 24 para os dois serviços.
@@ -54,12 +58,11 @@ a raiz do monorepo e Node.js 24 para os dois serviços.
 | Frontend (Static Site) | `npm ci --include=dev && npm run build -w apps/web` | `apps/web/dist` |
 
 Com os endereços padrão do Render, defina `VITE_API_URL=/api` antes do build
-e adicione os rewrites abaixo ao Static Site, nesta ordem. Troque o endereço
-de exemplo pela URL pública do Web Service.
+e adicione os rewrites abaixo ao Static Site, nesta ordem.
 
 | Origem | Destino |
 | --- | --- |
-| `/api/*` | `https://radar-local-api.onrender.com/*` |
+| `/api/*` | `https://radar-local-api-dmi8.onrender.com/*` |
 | `/*` | `/index.html` |
 
 Na API, configure as variáveis pelo painel do serviço.
