@@ -7,7 +7,7 @@
 
 ## Tarefas
 
-- [ ] **Tarefa 1 — Revalidar a sessão sem interromper o painel**
+- [x] **Tarefa 1 — Revalidar a sessão sem interromper o painel**
   - Cobre CA1, CA2 e CA3.
   - Teste primeiro: simular foco repetido, resposta pendente, mesma conta, conta diferente, erro transitório, expiração e nova tentativa. Conferir que o painel permanece visível durante a verificação e que a consulta da lista só é feita nos momentos previstos.
   - Arquivos previstos: composable de sessão, painel autenticado e testes da área privada.
